@@ -749,6 +749,9 @@ export interface ConnectionOptions {
    * and `'1.5000'` for a `money`, instead of as numbers, which cannot hold every value of
    * these types exactly. A string has as many fractional digits as the type's scale.
    *
+   * This option only affects values that are read. A decimal string given as a parameter
+   * value is written exactly whether or not it is set.
+   *
    * (default: `false`).
    */
   decimalAsString?: boolean;
