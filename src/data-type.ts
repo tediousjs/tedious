@@ -334,14 +334,14 @@ export const TYPE = {
  *     <td>✓</td>
  *   </tr>
  *   <tr>
- *     <td><code>smallmoney</code></td>
+ *     <td><code>smallmoney</code><sup>2</sup></td>
  *     <td><code>{@link TYPES.SmallMoney}</code></td>
  *     <td><code>number</code></td>
  *     <td>✓</td>
  *     <td>✓</td>
  *   </tr>
  *   <tr>
- *     <td><code>money</code></td>
+ *     <td><code>money</code><sup>2</sup></td>
  *     <td><code>{@link TYPES.Money}</code></td>
  *     <td><code>number</code></td>
  *     <td>✓</td>
@@ -549,10 +549,25 @@ export const TYPE = {
  *     </p>
  *   </li>
  *   <li>
- *     <h4>Numerical, Decimal</h4>
+ *     <h4>Numeric, Decimal, SmallMoney, Money</h4>
  *     <p>
- *       For input parameters, default precision is 18 and default scale is 0. Maximum supported precision is 19.
+ *       Values are returned as a <code>number</code>, which holds about 15 significant digits. With the
+ *       <code>decimalAsString</code> connection option, they are returned as a <code>string</code> holding the exact
+ *       value, with as many fractional digits as the type's scale, such as <code>'1.50'</code> for a
+ *       <code>decimal(10, 2)</code>.
  *     </p>
+ *     <p>
+ *       A parameter value can be a <code>number</code> or a <code>string</code>. A decimal string, such as
+ *       <code>'-12.50'</code>, is written exactly, whether or not <code>decimalAsString</code> is set. Digits past the
+ *       scale are rounded half away from zero, as SQL Server rounds, so <code>'1.23455'</code> is written to a
+ *       <code>money</code> parameter as <code>1.2346</code>. A <code>number</code>, or a string with an exponent such as
+ *       <code>'1e5'</code>, which is read with <code>parseFloat</code>, can lose precision.
+ *     </p>
+ *     <p>
+ *       For <code>numeric</code> and <code>decimal</code> input parameters, default precision is 18 and default scale is
+ *       0, so a value with a fractional part needs a <code>scale</code>. Maximum supported precision is 38.
+ *     </p>
+ *     <pre><code>request.addParameter('total', TYPES.Decimal, '12345678901234567.123456789', { precision: 38, scale: 9 });</code></pre>
  *   </li>
  *   <li>
  *     <h4>VarChar, NVarChar</h4>
