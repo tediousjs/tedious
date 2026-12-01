@@ -3033,9 +3033,16 @@ class Connection extends EventEmitter {
    */
   encryptRequestParameters(request: Request, procedure: string | number, parameters: ResolvedParameter[], signal: AbortSignal | undefined, send: (parameters: ResolvedParameter[], signal: AbortSignal | undefined) => void) {
     // Clear what is left over from a previous execution of this request,
-    // even if the request is rejected before being sent.
-    request.error = undefined;
-    request.parameterEncryption = undefined;
+    // even if this one is rejected - unless another execution of it is in
+    // progress, which is left as it is.
+    if (!request.connection?.isExecuting(request)) {
+      request.error = undefined;
+      request.parameterEncryption = undefined;
+    }
+
+    if (!this.acceptsRequest(request)) {
+      return;
+    }
 
     const fail = (error: Error) => {
       request.error = error;
@@ -3065,10 +3072,6 @@ class Connection extends EventEmitter {
       }
 
       return send(parameters, signal);
-    }
-
-    if (!this.acceptsRequest(request)) {
-      return;
     }
 
     // A request that was canceled before it was executed, or whose signal is
@@ -3123,6 +3126,7 @@ class Connection extends EventEmitter {
 
     // The connection is busy with the request from here on, even though the
     // request itself is only sent once its parameters are encrypted.
+    request.connection = this;
     const pending: NonNullable<Connection['pendingRequest']> = this.pendingRequest = { request, describeRequest: undefined, abort: encryptAndSend };
 
     // What the execution was canceled with, if it was: `cancel()`, or the
@@ -3255,6 +3259,17 @@ class Connection extends EventEmitter {
   }
 
   /**
+   * Whether an execution of the request is in progress on this connection:
+   * it is being sent, its response is being read, or its parameters are
+   * being encrypted.
+   *
+   * @private
+   */
+  isExecuting(request: Request | BulkLoad): boolean {
+    return this.request === request || this.pendingRequest?.request === request;
+  }
+
+  /**
    * Whether a request can be made right now. If not, the request is
    * completed with an error.
    *
@@ -3263,8 +3278,11 @@ class Connection extends EventEmitter {
   acceptsRequest(request: Request | BulkLoad): boolean {
     let message;
 
+    // While the parameters of a request are being encrypted, only the
+    // request that asks the server about them is made - not another
+    // execution of the same request either.
     const pending = this.pendingRequest;
-    if (pending !== undefined && pending.request !== request && pending.describeRequest !== request) {
+    if (pending !== undefined && pending.describeRequest !== request) {
       message = 'Requests can only be made once the previous request has completed';
     } else if (this.state !== this.STATE.LOGGED_IN) {
       message = 'Requests can only be made in the ' + this.STATE.LOGGED_IN.name + ' state, not the ' + this.state.name + ' state';

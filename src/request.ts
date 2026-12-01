@@ -480,8 +480,14 @@ class Request extends EventEmitter {
       // The ciphers of encrypted output parameters and result sets are of no
       // use anymore - also if the request was canceled, failed or its
       // connection was closed before a result set was read to its end.
-      this.parameterEncryption = undefined;
-      releaseCiphers(this);
+      //
+      // Unless this completes an execution that was rejected, as another
+      // execution of the request is still in progress: that one keeps
+      // using them.
+      if (!this.connection?.isExecuting(this)) {
+        this.parameterEncryption = undefined;
+        releaseCiphers(this);
+      }
 
       if (this.preparing) {
         this.preparing = false;

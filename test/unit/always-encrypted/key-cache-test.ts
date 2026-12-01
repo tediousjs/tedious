@@ -583,6 +583,33 @@ describe('loadColumnEncryptionKeys', function() {
     assert.match(error.message, /no access to key\/2$/);
   });
 
+  it('fails if a key fails to load synchronously, and handles the failure of a key that is being loaded already', async function() {
+    // The first key is decrypted by a key store that fails, after a while.
+    provider.unavailable.add('key/1');
+
+    // The second key's provider has key cache options that became invalid
+    // after the connection was created, which fails right away.
+    const other = new FakeKeyStoreProvider();
+    const options = validateColumnEncryptionOptions({ keyStoreProviders: { FAKE: provider, OTHER: other } }, serverName);
+    other.keyCacheTTL = -1;
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const keys = [keyInfo(keyValue({ keyPath: 'key/1' })), keyInfo(keyValue({ keyPath: 'key/2', keyStoreName: 'OTHER' }))];
+      assert.throws(() => loadColumnEncryptionKeys(keys, options), TypeError, 'keyCacheTTL');
+
+      // The first key's load fails in the meantime.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.lengthOf(provider.calls, 1);
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
+  });
+
   describe('trusted key paths', function() {
     it('only decrypts keys that are protected by a trusted column master key', async function() {
       const options = optionsWith({ trustedKeyPaths: ['Key/Trusted'] });

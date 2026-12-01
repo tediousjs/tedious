@@ -420,6 +420,40 @@ describe('Always Encrypted', function() {
       assert.notInclude(inspect(columns, { depth: null, showHidden: true }), 'Cipher');
     });
 
+    it('decrypts the rows of a result set that another execution of the request was rejected during', async function() {
+      await execSql(connection, `INSERT INTO ${names.table} (id, deterministic) VALUES (@id, @deterministic)`, [
+        ['id', TYPES.Int, 2],
+        ['deterministic', TYPES.NVarChar, 'other', { length: 50 }]
+      ]);
+
+      const values: unknown[] = [];
+      const errors: any[] = [];
+
+      await new Promise<void>((resolve) => {
+        const request = new Request(`SELECT deterministic FROM ${names.table} ORDER BY id`, (err) => {
+          errors.push(err);
+          if (errors.length === 2) {
+            resolve();
+          }
+        });
+
+        request.on('row', (columns) => {
+          values.push(columns[0].value);
+
+          // Rejected, as the request is still being executed.
+          if (values.length === 1) {
+            connection.execSqlBatch(request);
+          }
+        });
+
+        connection.execSqlBatch(request);
+      });
+
+      assert.strictEqual(errors[0].code, 'EINVALIDSTATE');
+      assert.notExists(errors[1]);
+      assert.deepEqual(values, ['secret', 'other']);
+    });
+
     it('returns encrypted values as they are stored on a connection without column encryption', async function() {
       const plain = await connect();
 
@@ -1780,6 +1814,61 @@ describe('Always Encrypted', function() {
 
         assert.deepEqual(events, ['callback']);
         await assertNotInserted();
+      });
+
+      // Executes the request again while its parameters are being encrypted,
+      // and collects how both executions complete.
+      async function executeTwice() {
+        const request = new Request(sql, () => {});
+        for (const [name, type, value, options] of parameters) {
+          request.addParameter(name, type, value, options);
+        }
+
+        const results: any[] = [];
+        request.userCallback = (err) => {
+          results.push(err);
+        };
+
+        waiting.execSql(request);
+        await waitFor(() => gated.calls === 1);
+
+        waiting.execSql(request);
+        await waitFor(() => results.length === 1);
+
+        return { request, results };
+      }
+
+      it('rejects another execution of the request, and completes the one in progress', async function() {
+        const { results } = await executeTwice();
+        assert.strictEqual(results[0].code, 'EINVALIDSTATE');
+
+        gated.release();
+        await waitFor(() => results.length === 2);
+
+        assert.notExists(results[1]);
+        assert.strictEqual(gated.calls, 1);
+
+        const { rows } = await execSqlBatch(connection, `SELECT COUNT(*) FROM ${names.table} WHERE id = 2`);
+        assert.deepEqual(rows, [[1]]);
+      });
+
+      it('rejects another execution of the request, and still cancels the one in progress', async function() {
+        const { request, results } = await executeTwice();
+        assert.strictEqual(results[0].code, 'EINVALIDSTATE');
+
+        request.cancel();
+        await waitFor(() => results.length === 2);
+        assert.strictEqual(results[1].code, 'ECANCEL');
+
+        gated.release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        assert.lengthOf(results, 2);
+        await assertNotInserted();
+
+        // The connection is usable.
+        const { rows } = await execSqlBatch(waiting, 'SELECT 1');
+        assert.deepEqual(rows, [[1]]);
       });
 
       it('cancels a request via the connection', async function() {

@@ -121,15 +121,25 @@ export function loadColumnEncryptionKeys(keys: ColumnEncryptionKeyInfo[], option
   const ciphers: ColumnEncryptionCiphers = new Map();
   let pending: Promise<void>[] | undefined;
 
-  for (const key of keys) {
-    const cipher = getCipher(key, options);
-    if (cipher instanceof ColumnEncryptionCipher) {
-      ciphers.set(key, cipher);
-    } else {
-      (pending ??= []).push(cipher.then((cipher) => {
+  try {
+    for (const key of keys) {
+      const cipher = getCipher(key, options);
+      if (cipher instanceof ColumnEncryptionCipher) {
         ciphers.set(key, cipher);
-      }));
+      } else {
+        (pending ??= []).push(cipher.then((cipher) => {
+          ciphers.set(key, cipher);
+        }));
+      }
     }
+  } catch (error) {
+    // The keys that are being loaded already are of no use anymore, and
+    // whether they fail to load as well is of no interest.
+    for (const loading of pending ?? []) {
+      loading.catch(() => {});
+    }
+
+    throw error;
   }
 
   if (pending !== undefined) {
