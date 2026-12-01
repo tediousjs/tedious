@@ -3238,10 +3238,11 @@ class Connection extends EventEmitter {
     if (declaration.error) {
       const error = declaration.error;
       request.error = error;
+      const callback = this.request === request ? request.userCallback : request.callback;
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        originalCallback(request).call(request, error);
+        callback.call(request, error);
       });
 
       return;

@@ -35,7 +35,5 @@ export type {
   ConnectionAuthentication,
   ConnectionConfiguration,
   ConnectionOptions,
-  VectorTypeSupport,
-  VectorValue,
   ExecutionOptions
 };

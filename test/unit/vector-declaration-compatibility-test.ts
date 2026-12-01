@@ -2,7 +2,6 @@ import { assert } from 'chai';
 import { getEventListeners } from 'events';
 
 import { Connection, Request, RequestError, TYPES } from '../../src/tedious';
-import { abortOnSignal } from '../../src/execution-options';
 
 describe('VECTOR declaration compatibility', function() {
   for (const method of ['execSql', 'prepare'] as const) {
@@ -102,24 +101,25 @@ describe('VECTOR declaration compatibility', function() {
     });
   }
 
-  it('keeps an in-progress execution signal listener when a second prepare fails', async function() {
+  it('does not complete an in-progress request when a second prepare fails', async function() {
     const connection = new Connection({ server: 'localhost' });
-    const controller = new AbortController();
-    let request!: Request;
-    const completed = new Promise<Error | null | undefined>((resolve) => {
-      request = new Request('SELECT @v', resolve);
-    });
+    let callbackCount = 0;
+    let completedCount = 0;
+    const request = new Request('SELECT @v', () => { callbackCount++; });
     request.addParameter('v', TYPES.Vector);
-    abortOnSignal(request, controller.signal);
-    const activeCallback = request.callback;
+    request.on('requestCompleted', () => { completedCount++; });
+    connection.request = request;
+    const callback = request.callback;
+    const completed = new Promise<Error | null | undefined>((resolve) => {
+      request.userCallback = (error) => { callbackCount++; resolve(error); };
+    });
 
-    connection.prepare(request, { signal: AbortSignal.abort() });
+    connection.prepare(request);
     assert.instanceOf(await completed, RequestError);
-    assert.strictEqual(request.callback, activeCallback);
-    assert.lengthOf(getEventListeners(controller.signal, 'abort'), 1);
+    assert.strictEqual(callbackCount, 1);
+    assert.strictEqual(completedCount, 0);
+    assert.strictEqual(request.callback, callback);
+    assert.strictEqual(connection.request, request);
     assert.isFalse(request.canceled);
-
-    request.callback(undefined);
-    assert.lengthOf(getEventListeners(controller.signal, 'abort'), 0);
   });
 });
