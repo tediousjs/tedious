@@ -534,11 +534,11 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
 
     case 'VarChar':
     case 'Char': {
-      // maxLength (unused?)
-      ({ offset } = readUInt16LE(buf, offset));
-
       let collation;
       ({ value: collation, offset } = readCollation(buf, offset));
+
+      // maxLength (unused?)
+      ({ offset } = readUInt16LE(buf, offset));
 
       return readChars(buf, offset, dataLength, collation.codepage!);
     }

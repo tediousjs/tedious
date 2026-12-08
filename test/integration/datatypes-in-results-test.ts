@@ -467,6 +467,10 @@ describe('Datatypes in results test', function() {
       "select cast('abc' as sql_variant)", 'abc', '7_2'
     ],
 
+    'should test variant varchar with non-ASCII characters': [
+      "select cast(cast(N'für' collate Latin1_General_CI_AS as varchar(10)) as sql_variant)", 'für', '7_2'
+    ],
+
     'should test variant varbinary': [
       'select cast(cast(0x1234 as varbinary(16)) as sql_variant)',
       Buffer.from([0x12, 0x34]),
