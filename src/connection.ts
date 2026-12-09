@@ -3918,7 +3918,8 @@ class Connection extends EventEmitter {
         signalAborted
       ]);
 
-      const tokenStreamParser = this.createTokenStreamParser(message, new InitialSqlTokenHandler(this));
+      const handler = new InitialSqlTokenHandler(this);
+      const tokenStreamParser = this.createTokenStreamParser(message, handler);
       // If the abort wins this race, the pending `once()` is left
       // unobserved, and a parse error landing afterwards would reject it
       // with nobody listening. Observe it so that cannot become an
@@ -3929,6 +3930,10 @@ class Connection extends EventEmitter {
         endOfMessage,
         signalAborted
       ]);
+
+      if (handler.initialSqlError) {
+        throw handler.initialSqlError;
+      }
     });
   }
 }
