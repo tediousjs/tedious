@@ -94,6 +94,13 @@ class Request extends EventEmitter {
    */
   declare preparing: boolean;
   /**
+   * VECTOR declarations belonging to the pending and successful prepare.
+   *
+   * @private
+   */
+  declare preparingVectorParameters: Map<string, Pick<Parameter, 'length' | 'baseType'>> | undefined;
+  declare preparedVectorParameters: Map<string, Pick<Parameter, 'length' | 'baseType'>>;
+  /**
    * @private
    */
   declare canceled: boolean;
@@ -422,6 +429,8 @@ class Request extends EventEmitter {
     this.parameters = [];
     this.parametersByName = {};
     this.preparing = false;
+    this.preparingVectorParameters = undefined;
+    this.preparedVectorParameters = new Map();
     this.handle = undefined;
     this.canceled = false;
     this.paused = false;
@@ -439,9 +448,14 @@ class Request extends EventEmitter {
 
       if (this.preparing) {
         this.preparing = false;
+        const vectorParameters = this.preparingVectorParameters;
+        this.preparingVectorParameters = undefined;
         if (err) {
           this.emit('error', err);
         } else {
+          if (vectorParameters) {
+            this.preparedVectorParameters = vectorParameters;
+          }
           this.emit('prepared');
         }
       } else {

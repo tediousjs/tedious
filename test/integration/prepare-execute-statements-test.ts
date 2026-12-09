@@ -534,19 +534,28 @@ describe('Prepare Execute Statement', function() {
       await new Promise<void>((resolve, reject) => {
         let executions = 0;
         const request = new Request('select @param', (err) => {
-          if (err) {
+          executions++;
+          if (executions === 3) {
+            try {
+              assert.instanceOf(err, RequestError);
+              assert.strictEqual((err as RequestError).code, 'EPARAM');
+              assert.include(err!.message, 'but 3 were declared');
+            } catch (error) {
+              return reject(error);
+            }
+          } else if (err) {
             return reject(err);
           }
 
-          if (++executions === 2) {
+          if (executions === 4) {
             return resolve();
           }
 
-          connection.execute(request, { param: null });
+          const next = executions === 1 ? null : executions === 2 ? new Float32Array([1, 2]) : new Float32Array([7, 8, 9]);
+          connection.execute(request, { param: next });
         });
 
-        // A prepared vector parameter needs its number of dimensions.
-        request.addParameter('param', TYPES.Vector, undefined, { length: 3 });
+        request.addParameter('param', TYPES.Vector, new Float32Array([1, 2, 3]));
         request.on('row', (columns) => values.push(columns[0].value));
         request.on('error', reject);
         request.on('prepared', () => connection.execute(request, { param: new Float32Array([1, 2.5, -3]) }));
@@ -554,7 +563,7 @@ describe('Prepare Execute Statement', function() {
       });
 
       assert.instanceOf(values[0], Float32Array);
-      assert.deepEqual([Array.from(values[0] as Float32Array), values[1]], [[1, 2.5, -3], null]);
+      assert.deepEqual(values.map((value) => (value === null ? null : Array.from(value as Float32Array))), [[1, 2.5, -3], null, [7, 8, 9]]);
     } finally {
       await new Promise<void>((resolve) => {
         connection.on('end', () => resolve());

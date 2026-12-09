@@ -1,9 +1,15 @@
 import { assert } from 'chai';
 import { getEventListeners } from 'events';
+import * as sinon from 'sinon';
 
 import { Connection, Request, RequestError, TYPES } from '../../src/tedious';
+import RpcRequestPayload from '../../src/rpcrequest-payload';
 
 describe('VECTOR declaration compatibility', function() {
+  afterEach(function() {
+    sinon.restore();
+  });
+
   for (const method of ['execSql', 'prepare'] as const) {
     for (const alreadyAborted of [false, true]) {
       it(`${method} preserves synchronous null-TVP errors with ${alreadyAborted ? 'an aborted' : 'an active'} signal`, async function() {
@@ -101,25 +107,149 @@ describe('VECTOR declaration compatibility', function() {
     });
   }
 
-  it('does not complete an in-progress request when a second prepare fails', async function() {
-    const connection = new Connection({ server: 'localhost' });
-    let callbackCount = 0;
-    let completedCount = 0;
-    const request = new Request('SELECT @v', () => { callbackCount++; });
-    request.addParameter('v', TYPES.Vector);
-    request.on('requestCompleted', () => { completedCount++; });
-    connection.request = request;
-    const callback = request.callback;
-    const completed = new Promise<Error | null | undefined>((resolve) => {
-      request.userCallback = (error) => { callbackCount++; resolve(error); };
-    });
+  for (const originalError of [undefined, new RequestError('original failure', 'EREQUEST')]) {
+    it(`preserves an active request's ${originalError ? 'error' : 'successful result'} when a second prepare fails`, async function() {
+      const connection = new Connection({ server: 'localhost' });
+      let callbackCount = 0;
+      let completedCount = 0;
+      const request = new Request('SELECT @v', () => { callbackCount++; });
+      request.addParameter('v', TYPES.Vector);
+      request.on('requestCompleted', () => { completedCount++; });
+      connection.request = request;
+      request.error = originalError;
+      const callback = request.callback;
+      const completed = new Promise<Error | null | undefined>((resolve) => {
+        request.userCallback = (error) => { callbackCount++; resolve(error); };
+      });
 
+      connection.prepare(request);
+      assert.instanceOf(await completed, RequestError);
+      assert.strictEqual(callbackCount, 1);
+      assert.strictEqual(completedCount, 0);
+      assert.strictEqual(request.callback, callback);
+      assert.strictEqual(connection.request, request);
+      assert.strictEqual(request.error, originalError);
+      assert.isFalse(request.canceled);
+      let activeError: Error | null | undefined;
+      request.userCallback = (error) => { callbackCount++; activeError = error; };
+      request.callback(request.error);
+      assert.strictEqual(activeError, originalError);
+      assert.strictEqual(callbackCount, 2);
+      assert.strictEqual(completedCount, 1);
+    });
+  }
+
+  for (const value of [42, [], new Float64Array([1]), new Float32Array(), new Float32Array(1999), new Float32Array([NaN]), new Float32Array([Infinity])]) {
+    it(`rejects invalid prepare input ${Object.prototype.toString.call(value)} locally`, async function() {
+      const connection = new Connection({ server: 'localhost' });
+      const send = sinon.spy(connection, 'makeRequest');
+      let request!: Request;
+      const completed = new Promise<Error | null | undefined>((resolve) => {
+        request = new Request('SELECT @v', resolve);
+      });
+      request.addParameter('v', TYPES.Vector, value);
+
+      assert.doesNotThrow(() => connection.prepare(request));
+      const error = await completed;
+      assert.instanceOf(error, RequestError);
+      assert.strictEqual((error as RequestError).code, 'EPARAM');
+      assert.instanceOf(error?.cause, TypeError);
+      assert.isFalse(send.called);
+    });
+  }
+
+  for (const type of [TYPES.Int, TYPES.Vector]) {
+    it(`gives an already-aborted bulk signal precedence for ${type.name} and closes its row source`, async function() {
+      const connection = new Connection({ server: 'localhost', options: { vectorTypeSupport: 'off' } });
+      connection.state = connection.STATE.LOGGED_IN;
+      const signal = AbortSignal.abort(new Error('already aborted'));
+      let closed = false;
+      async function* rows() {
+        try {
+          yield [null];
+        } finally {
+          closed = true;
+        }
+      }
+      const error = await new Promise<Error | null | undefined>((resolve) => {
+        const bulkLoad = connection.newBulkLoad('#bulk', resolve);
+        bulkLoad.addColumn('v', type, type === TYPES.Vector ? { length: 3 } : {});
+        connection.execBulkLoad(bulkLoad, rows(), { signal });
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.instanceOf(error, RequestError);
+      assert.strictEqual((error as RequestError).code, 'ABORT_ERR');
+      assert.strictEqual(error?.cause, signal.reason);
+      assert.isTrue(closed);
+      assert.lengthOf(getEventListeners(signal, 'abort'), 0);
+    });
+  }
+
+  const Float16Array = (globalThis as { Float16Array?: new (values: number[]) => ArrayLike<number> }).Float16Array;
+  for (const baseType of ['float32', 'float16'] as const) {
+    it(`retains inferred ${baseType} metadata for NULL and rejects wrong shapes before sending`, async function() {
+      if (baseType === 'float16' && !Float16Array) {
+        this.skip();
+      }
+      const vector = (values: number[]) => (baseType === 'float16' ? new Float16Array!(values) : new Float32Array(values));
+      const connection = new Connection({ server: 'localhost' });
+      const payloads: RpcRequestPayload[] = [];
+      sinon.stub(connection, 'makeRequest').callsFake((request, packetType, payload) => {
+        assert.instanceOf(payload, RpcRequestPayload);
+        payloads.push(payload as RpcRequestPayload);
+        request.callback(undefined);
+      });
+      const request = new Request('SELECT @v', () => {});
+      request.addParameter('v', TYPES.Vector, vector([1, 2, 3]));
+      connection.prepare(request);
+      assert.isUndefined(request.parameters[0].length);
+      assert.isUndefined(request.parameters[0].baseType);
+      assert.deepEqual(request.preparedVectorParameters.get('v'), { length: 3, baseType });
+
+      const wrongBaseType = baseType === 'float16' ? new Float32Array([1, 2, 3]) : Float16Array ? new Float16Array([1, 2, 3]) : new Float64Array([1, 2, 3]);
+      for (const value of [vector([4, 5, 6]), null, vector([1, 2]), new Float64Array([1, 2, 3]), wrongBaseType, vector([7, 8, 9])]) {
+        const previousCount = payloads.length;
+        const error = await new Promise<Error | null | undefined>((resolve) => {
+          request.userCallback = resolve;
+          connection.execute(request, { v: value });
+        });
+        if (value !== null && (value.length !== 3 || value instanceof Float64Array || value === wrongBaseType)) {
+          assert.instanceOf(error, RequestError);
+          assert.strictEqual((error as RequestError).code, 'EPARAM');
+          assert.strictEqual(payloads.length, previousCount);
+        } else {
+          assert.ifError(error);
+          assert.strictEqual(payloads.length, previousCount + 1);
+          const parameter = payloads[payloads.length - 1].parameters[1];
+          assert.deepInclude(parameter.data, { value, length: 3, baseType });
+        }
+      }
+    });
+  }
+
+  it('keeps metadata from the successful prepare if a subsequent prepare fails', function() {
+    const connection = new Connection({ server: 'localhost' });
+    const request = new Request('SELECT @v', () => {});
+    request.addParameter('v', TYPES.Vector, new Float32Array([1, 2, 3]));
+    const send = sinon.stub(connection, 'makeRequest').callsFake((request) => request.callback(undefined));
     connection.prepare(request);
-    assert.instanceOf(await completed, RequestError);
-    assert.strictEqual(callbackCount, 1);
-    assert.strictEqual(completedCount, 0);
-    assert.strictEqual(request.callback, callback);
-    assert.strictEqual(connection.request, request);
-    assert.isFalse(request.canceled);
+    request.parameters[0].value = new Float32Array([1, 2]);
+    request.on('error', () => {});
+    send.callsFake((request) => request.callback(new RequestError('prepare failed')));
+    connection.prepare(request);
+    assert.deepEqual(request.preparedVectorParameters.get('v'), { length: 3, baseType: 'float32' });
+  });
+
+  it('does not wrap an execution validation error from a non-VECTOR parameter', async function() {
+    const connection = new Connection({ server: 'localhost' });
+    const failure = new RangeError('original validation error');
+    const type = { ...TYPES.Int, validate: () => { throw failure; } };
+    let request!: Request;
+    const completed = new Promise<Error | null | undefined>((resolve) => {
+      request = new Request('SELECT @n', resolve);
+    });
+    request.addParameter('n', type);
+    connection.execute(request, { n: 1 });
+    assert.strictEqual(await completed, failure);
   });
 });

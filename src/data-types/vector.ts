@@ -351,8 +351,9 @@ export const Vector: DataType = {
   name: 'Vector',
 
   declaration(parameter: Parameter) {
-    const elementType = elementTypeForParameter(parameter.baseType, parameter.value);
-    const dimensions = resolveDimensions(parameter, elementType);
+    const value = validateVector(parameter.value);
+    const elementType = elementTypeForParameter(parameter.baseType, value);
+    const dimensions = resolveDimensions({ length: parameter.length, value }, elementType);
     return elementType === FLOAT32 ? `vector(${dimensions})` : `vector(${dimensions}, ${elementType.baseType})`;
   },
 

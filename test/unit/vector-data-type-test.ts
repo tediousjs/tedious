@@ -55,6 +55,42 @@ describe('Vector data type', function() {
     assert.strictEqual(serialize(resolve(null, { length: 3, baseType: 'float16' })).toString('hex'), 'f50e0001ffff');
   });
 
+  for (const dimensions of [1, 1998]) {
+    it(`round-trips an offset float32 view with ${dimensions} dimensions`, function() {
+      const backing = new Float32Array(dimensions + 2).fill(-99);
+      const value = backing.subarray(1, dimensions + 1);
+      for (let i = 0; i < dimensions; i++) {
+        value[i] = i / 2;
+      }
+      const data = serialize(resolve(value));
+      assert.strictEqual(vectorDimensionsFromTypeInfo(data.readUInt16LE(1), data[3]), dimensions);
+      assert.deepEqual(Array.from(decodeVector(data.subarray(6), 'float32')), Array.from(value));
+      assert.strictEqual(backing[0], -99);
+      assert.strictEqual(backing[dimensions + 1], -99);
+    });
+  }
+
+  it('round-trips a maximum-size offset float16 view and rejects an oversized view', function() {
+    const Float16Array = (globalThis as {
+      Float16Array?: new (buffer: ArrayBuffer, offset: number, length: number) => ArrayLike<number> & ArrayBufferView;
+    }).Float16Array;
+    if (!Float16Array) {
+      this.skip();
+    }
+    const buffer = new ArrayBuffer(4000 * 2);
+    const words = new Uint16Array(buffer);
+    words.fill(0x3C00);
+    words[0] = 0x4000;
+    words[3997] = 0x4000;
+    const value = new Float16Array(buffer, 2, 3996);
+    const data = serialize(resolve(value));
+    assert.strictEqual(vectorDimensionsFromTypeInfo(data.readUInt16LE(1), data[3]), 3996);
+    assert.deepEqual(Array.from(decodeVector(data.subarray(6), 'float16')), Array.from(value));
+    assert.strictEqual(words[0], 0x4000);
+    assert.strictEqual(words[3997], 0x4000);
+    assert.throws(() => resolve(new Float16Array(buffer, 2, 3997)), TypeError, 'at most 3996 dimensions');
+  });
+
   for (const [name, data, message] of [
     ['truncated header', 'a901', 'expected at least 8 bytes'],
     ['unknown layout', 'a8010100000000000000803f', 'Unsupported vector layout'],
@@ -94,6 +130,9 @@ describe('Vector data type', function() {
   for (const [name, value, details, message] of invalidParameters) {
     it(`rejects a parameter with ${name}`, function() {
       assert.throws(() => resolve(value, details), TypeError, message);
+    });
+    it(`rejects a declaration with ${name}`, function() {
+      assert.throws(() => Vector.declaration({ type: Vector, name: 'v', output: false, value, ...details }), TypeError, message);
     });
   }
 

@@ -3144,7 +3144,7 @@ class Connection extends EventEmitter {
 
     // Checked before the `INSERT BULK` statement is sent: once the server has
     // accepted it, it expects the bulk load data.
-    const vectorError = this.state === this.STATE.LOGGED_IN && !bulkLoad.canceled ? this.checkVectorSupport(bulkLoad.columns) : undefined;
+    const vectorError = this.state === this.STATE.LOGGED_IN && !bulkLoad.canceled && !signal?.aborted ? this.checkVectorSupport(bulkLoad.columns) : undefined;
     if (vectorError) {
       this.debug.log(vectorError.message);
       payload.close();
@@ -3201,8 +3201,12 @@ class Connection extends EventEmitter {
    * The request can then be used in subsequent calls to
    * {@link execute} and {@link unprepare}
    *
+   * A VECTOR value can supply the dimensions and base type at preparation.
+   * The successful declaration is retained for subsequent executions,
+   * including NULL values; every value must match that declaration.
+   *
    * @param request A {@link Request} object representing the request.
-   *   Parameters only require a name and type. Parameter values are ignored.
+   *   Non-VECTOR parameters only require a name and type; their values are ignored.
    */
   prepare(request: Request): void
 
@@ -3213,7 +3217,9 @@ class Connection extends EventEmitter {
    * @experimental
    *
    * @param request A {@link Request} object representing the request.
-   *   Parameters only require a name and type. Parameter values are ignored.
+   *   Non-VECTOR parameters only require a name and type; their values are ignored.
+   *   VECTOR dimensions and base type are inferred from the value or supplied
+   *   explicitly through the parameter options.
    * @param options Options of this execution.
    */
   prepare(request: Request, options?: ExecutionOptions): void
@@ -3237,7 +3243,9 @@ class Connection extends EventEmitter {
     }) : null;
     if (declaration.error) {
       const error = declaration.error;
-      request.error = error;
+      if (this.request !== request) {
+        request.error = error;
+      }
       const callback = this.request === request ? request.userCallback : request.callback;
 
       process.nextTick(() => {
@@ -3268,6 +3276,14 @@ class Connection extends EventEmitter {
       scale: undefined
     }));
 
+    const vectorParameters = new Map<string, Pick<Parameter, 'length' | 'baseType'>>();
+    for (const parameter of request.parameters) {
+      if (parameter.type === TYPES.Vector) {
+        const { length, baseType } = this.resolveRequestParameter(parameter).data;
+        vectorParameters.set(parameter.name, { length, baseType });
+      }
+    }
+    request.preparingVectorParameters = vectorParameters;
     request.preparing = true;
 
     // The prepared statement's handle is stored by the `RequestTokenHandler`.
@@ -3342,10 +3358,18 @@ class Connection extends EventEmitter {
       for (let i = 0, len = request.parameters.length; i < len; i++) {
         const parameter = request.parameters[i];
 
-        executeParameters.push(this.resolveRequestParameter({
-          ...parameter,
-          value: parameters ? parameters[parameter.name] : null
-        }));
+        try {
+          executeParameters.push(this.resolveRequestParameter({
+            ...parameter,
+            ...(parameter.type === TYPES.Vector ? request.preparedVectorParameters.get(parameter.name) : undefined),
+            value: parameters ? parameters[parameter.name] : null
+          }));
+        } catch (error: any) {
+          if (parameter.type !== TYPES.Vector) {
+            throw error;
+          }
+          throw new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM', { cause: error });
+        }
       }
     } catch (error: any) {
       request.error = error;
