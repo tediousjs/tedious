@@ -43,15 +43,15 @@ public/developer range. These are not Microsoft-assigned registrations.
 | --- | --- |
 | `Unknown` | `0` |
 | `NodeMssql` | `C000` |
+| `TypeOrm` | `C003` |
 | `Sequelize` | `C001` |
 | `Knex` | `C002` |
-| `TypeOrm` | `C003` |
 | `Prisma` | `C004` |
+| `SqlTools` | `C009` |
 | `MikroOrm` | `C005` |
-| `LoopBack` | `C006` |
 | `N8n` | `C007` |
 | `NodeRedMssqlPlus` | `C008` |
-| `SqlTools` | `C009` |
+| `LoopBack` | `C006` |
 | `Drizzle` | `C00A` |
 
 Custom integer IDs from `0` to `65535` are also accepted and sent as uppercase

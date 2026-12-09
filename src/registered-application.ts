@@ -7,14 +7,14 @@
 export enum RegisteredApplication {
   Unknown = 0,
   NodeMssql = 0xC000,
+  TypeOrm = 0xC003,
   Sequelize = 0xC001,
   Knex = 0xC002,
-  TypeOrm = 0xC003,
   Prisma = 0xC004,
+  SqlTools = 0xC009,
   MikroOrm = 0xC005,
-  LoopBack = 0xC006,
   N8n = 0xC007,
   NodeRedMssqlPlus = 0xC008,
-  SqlTools = 0xC009,
+  LoopBack = 0xC006,
   Drizzle = 0xC00A
 }
