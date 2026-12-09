@@ -179,11 +179,13 @@ export class TokenHandler {
  */
 export class InitialSqlTokenHandler extends TokenHandler {
   declare connection: Connection;
+  declare initialSqlError: ConnectionError | undefined;
 
   constructor(connection: Connection) {
     super();
 
     this.connection = connection;
+    this.initialSqlError = undefined;
   }
 
   onInfoMessage(token: InfoMessageToken) {
@@ -192,6 +194,13 @@ export class InitialSqlTokenHandler extends TokenHandler {
 
   onErrorMessage(token: ErrorMessageToken) {
     this.connection.emit('errorMessage', token);
+
+    // Some session options were not applied (servers like Fabric discard
+    // the whole batch), so the connection must not report success.
+    // Keep the first error, it is the root cause.
+    if (!this.initialSqlError) {
+      this.initialSqlError = new ConnectionError(`Failed to set the initial session options: ${token.message}`, 'EINITIALSQL');
+    }
   }
 
   onDatabaseChange(token: DatabaseEnvChangeToken) {
