@@ -1,4 +1,4 @@
-import { Connection } from '../../src/tedious';
+import { Connection, RegisteredApplication } from '../../src/tedious';
 import { assert } from 'chai';
 
 function ensureConnectionIsClosed(connection: Connection, callback: () => void) {
@@ -19,6 +19,37 @@ describe('Connection configuration validation', function() {
     config.options = { encrypt: false };
     config.server = 'localhost';
   });
+
+  it('defaults the registered application to Unknown', function() {
+    const connection = new Connection(config);
+    assert.strictEqual(connection.config.options.registeredApplication, RegisteredApplication.Unknown);
+    ensureConnectionIsClosed(connection, () => {});
+  });
+
+  for (const id of [0, 1, RegisteredApplication.Sequelize, 0xC123, 0xFFFF]) {
+    it(`accepts registered application ID ${id}`, function() {
+      config.options.registeredApplication = id;
+      const connection = new Connection(config);
+      assert.strictEqual(connection.config.options.registeredApplication, id);
+      ensureConnectionIsClosed(connection, () => {});
+    });
+  }
+
+  for (const id of [null, 'C000', true, {}, 1n]) {
+    it(`rejects a registered application of type ${typeof id}`, function() {
+      config.options.registeredApplication = id;
+      assert.throws(() => new Connection(config), TypeError,
+                    'The "config.options.registeredApplication" property must be of type number.');
+    });
+  }
+
+  for (const id of [NaN, Infinity, -Infinity, -1, 0x10000, 1.5]) {
+    it(`rejects invalid registered application ID ${id}`, function() {
+      config.options.registeredApplication = id;
+      assert.throws(() => new Connection(config), RangeError,
+                    'The "config.options.registeredApplication" property must be an integer between 0 and 65535.');
+    });
+  }
 
   it('default transient retry interval', function() {
     const connection = new Connection(config);

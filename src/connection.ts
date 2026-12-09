@@ -36,6 +36,7 @@ import { Transaction, ISOLATION_LEVEL, assertValidIsolationLevel } from './trans
 import { ConnectionError, RequestError } from './errors';
 import { connectInParallel, connectInSequence } from './connector';
 import { name as libraryName } from './library';
+import { RegisteredApplication } from './registered-application';
 import { versions } from './tds-versions';
 import Message from './message';
 import { type Metadata } from './metadata-parser';
@@ -393,6 +394,7 @@ export interface InternalConnectionOptions {
   packetSize: number;
   port: undefined | number;
   readOnlyIntent: boolean;
+  registeredApplication: number;
   requestTimeout: number;
   rowCollectionOnDone: boolean;
   rowCollectionOnRequestCompletion: boolean;
@@ -779,6 +781,16 @@ export interface ConnectionOptions {
    * (default: `false`).
    */
   readOnlyIntent?: boolean;
+
+  /**
+   * Middleware identity reported in User Agent V2 during login (TDS 7.4 and later).
+   * Use a {@link RegisteredApplication} value or a custom integer from 0 to 65535.
+   * This is independent of `appName` and is not an authenticated identity.
+   * Wrappers should preserve an explicitly supplied upstream identity.
+   *
+   * (default: `RegisteredApplication.Unknown`, or `0`)
+   */
+  registeredApplication?: number;
 
   /**
    * The number of milliseconds before a request is considered failed, or `0` for no timeout.
@@ -1353,6 +1365,7 @@ class Connection extends EventEmitter {
         packetSize: DEFAULT_PACKET_SIZE,
         port: DEFAULT_PORT,
         readOnlyIntent: false,
+        registeredApplication: RegisteredApplication.Unknown,
         requestTimeout: DEFAULT_CLIENT_REQUEST_TIMEOUT,
         rowCollectionOnDone: false,
         rowCollectionOnRequestCompletion: false,
@@ -1669,6 +1682,18 @@ class Connection extends EventEmitter {
         }
 
         this.config.options.readOnlyIntent = config.options.readOnlyIntent;
+      }
+
+      if (config.options.registeredApplication !== undefined) {
+        if (typeof config.options.registeredApplication !== 'number') {
+          throw new TypeError('The "config.options.registeredApplication" property must be of type number.');
+        }
+
+        if (!Number.isInteger(config.options.registeredApplication) || config.options.registeredApplication < 0 || config.options.registeredApplication > 0xFFFF) {
+          throw new RangeError('The "config.options.registeredApplication" property must be an integer between 0 and 65535.');
+        }
+
+        this.config.options.registeredApplication = config.options.registeredApplication;
       }
 
       if (config.options.requestTimeout !== undefined) {
@@ -2619,6 +2644,7 @@ class Connection extends EventEmitter {
       `${this.routingData.server}${this.routingData.instance ? '\\' + this.routingData.instance : ''}` :
       this.config.server;
     payload.appName = this.config.options.appName || 'Tedious';
+    payload.registeredApplication = this.config.options.registeredApplication;
     payload.libraryName = libraryName;
     payload.language = this.config.options.language;
     payload.database = this.config.options.database;

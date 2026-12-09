@@ -15,6 +15,53 @@ See the [changelog](https://github.com/tediousjs/tedious/releases) for version h
 - TDS 7.2 (SQL Server 2005)
 - TDS 7.1 (SQL Server 2000) - *deprecated, support will be removed in a future version*
 
+### User Agent
+
+For TDS 7.4 and later, logins include a User Agent V2 feature extension with the
+Tedious version, process architecture, operating system type and version, and
+Node.js version. Application identity defaults to `0` (unknown); driver flags are `0`.
+Servers that do not support this feature can ignore it.
+
+Middleware can identify itself through `options.registeredApplication` when
+constructing a connection. For example, a node-mssql integration can pass:
+
+```js
+const { Connection, RegisteredApplication } = require('tedious');
+
+const connection = new Connection({
+  server: 'localhost',
+  options: {
+    registeredApplication: RegisteredApplication.NodeMssql
+  }
+});
+```
+
+`RegisteredApplication` includes the following Tedious-defined IDs in the
+public/developer range. These are not Microsoft-assigned registrations.
+
+| Identity | ID (hex) |
+| --- | --- |
+| `Unknown` | `0` |
+| `NodeMssql` | `C000` |
+| `Sequelize` | `C001` |
+| `Knex` | `C002` |
+| `TypeOrm` | `C003` |
+| `Prisma` | `C004` |
+| `MikroOrm` | `C005` |
+| `LoopBack` | `C006` |
+| `N8n` | `C007` |
+| `NodeRedMssqlPlus` | `C008` |
+| `SqlTools` | `C009` |
+
+Custom integer IDs from `0` to `65535` are also accepted and sent as uppercase
+hexadecimal. The identity is explicit, not inferred from installed dependencies
+or `appName`. Wrappers should use their own identity only when an upstream
+identity has not been supplied, for example
+`registeredApplication: options.registeredApplication ?? RegisteredApplication.NodeMssql`.
+It is sent when a physical connection logs in; pooled connections retain the
+identity from that login. This client-supplied telemetry must not be used for
+authentication or authorization.
+
 ## Installation
 
 Tedious requires [Node.js 22 or later](https://nodejs.org/). Install the package with:

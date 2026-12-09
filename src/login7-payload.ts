@@ -1,5 +1,7 @@
 import { formatHex } from './format-hex';
 import { versions } from './tds-versions';
+import createUserAgent from './user-agent';
+import { RegisteredApplication } from './registered-application';
 
 const FLAGS_1 = {
   ENDIAN_LITTLE: 0x00,
@@ -93,6 +95,7 @@ class Login7Payload {
   declare password: string | undefined;
   declare serverName: string | undefined;
   declare appName: string | undefined;
+  declare registeredApplication: number;
   declare hostname: string | undefined;
   declare libraryName: string | undefined;
   declare language: string | undefined;
@@ -122,6 +125,7 @@ class Login7Payload {
     this.password = undefined;
     this.serverName = undefined;
     this.appName = undefined;
+    this.registeredApplication = RegisteredApplication.Unknown;
     this.hostname = undefined;
     this.libraryName = undefined;
     this.language = undefined;
@@ -261,7 +265,7 @@ class Login7Payload {
     // We'll store the FeatureExt data to append at the end after all other variable data.
     let featureExtData: Buffer | undefined;
     let extensionOffsetBuffer: Buffer | undefined;
-    if (this.tdsVersion >= versions['7_4']) {
+    if (this.tdsVersion >= versions['7_4'] || this.tdsVersion === versions['8_0']) {
       featureExtData = this.buildFeatureExt();
       // cbExtension = 4 (size of the ibFeatureExtLong pointer, not the FeatureExt data)
       offset = fixedData.writeUInt16LE(4, offset);
@@ -404,7 +408,12 @@ class Login7Payload {
   }
 
   buildFeatureExt() {
-    const buffers = [];
+    // USERAGENT must be the first feature extension.
+    const userAgent = Buffer.from(createUserAgent(this.registeredApplication), 'ucs2');
+    const userAgentHeader = Buffer.alloc(5);
+    userAgentHeader.writeUInt8(0x10, 0);
+    userAgentHeader.writeUInt32LE(userAgent.length, 1);
+    const buffers = [userAgentHeader, userAgent];
 
     const fedAuth = this.fedAuth;
     if (fedAuth) {
