@@ -353,6 +353,51 @@ describe('Connection encryption negotiation', function() {
     });
   }
 
+  for (const version of ['TLSv1.2', 'TLSv1.3'] as const) {
+    it(`completes strict-mode login using ${version}`, async function() {
+      const { connection, socket, result } = await connect({
+        encrypt: 'strict',
+        cryptoCredentialsDetails: { ca: [certificate], minVersion: version, maxVersion: version }
+      });
+      const secureSocket = new TLSSocket(socket, {
+        isServer: true, key, cert: certificate, ALPNProtocols: ['tds/8.0'],
+        minVersion: version, maxVersion: version
+      });
+      sockets.push(secureSocket);
+      const io = new MessageIO(secureSocket, 4096, new Debug());
+      await readPrelogin(io, 0x02);
+      assert.strictEqual(secureSocket.alpnProtocol, 'tds/8.0');
+      assert.strictEqual(secureSocket.getProtocol(), version);
+      io.sendMessage(TYPE.RESPONSE, preloginResponse(2));
+      await finishLogin(io);
+      assert.isUndefined(await result);
+      assert.isTrue((connection.socket as TLSSocket).authorized);
+      assert.strictEqual((connection.socket as TLSSocket).getProtocol(), version);
+    });
+  }
+
+  for (const { name, options, message } of certificateFailures) {
+    it(`rejects ${name} in strict mode even with trustServerCertificate=true`, async function() {
+      const { connection, socket, result } = await connect({
+        ...options,
+        encrypt: 'strict',
+        trustServerCertificate: true
+      });
+      const secureSocket = new TLSSocket(socket, {
+        isServer: true, key, cert: certificate, ALPNProtocols: ['tds/8.0']
+      });
+      sockets.push(secureSocket);
+      const received: Buffer[] = [];
+      secureSocket.on('data', (chunk: Buffer) => { received.push(chunk); });
+      const closed = once(socket, 'close');
+      const [error] = await Promise.all([result, closed]);
+      assert.instanceOf(error, ConnectionError);
+      assert.match(error!.message, message);
+      assert.isTrue(connection.closed);
+      assert.lengthOf(received, 0, 'no PRELOGIN or LOGIN7 after certificate validation fails');
+    });
+  }
+
   for (const reconnect of ['routing', 'retry']) {
     it(`rejects a downgrade on ${reconnect}`, async function() {
       const { connection, socket, result } = await connect({

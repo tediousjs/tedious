@@ -91,6 +91,23 @@ validation in this mode. See the
 [API documentation](https://tediousjs.github.io/tedious/) and
 [examples](https://github.com/tediousjs/tedious/tree/master/examples) for more options and usage patterns.
 
+Strict encryption is supported in v20.0.7 and later, including connections to
+SQL Server 2022 and 2025 with **Force Strict Encryption** enabled. TDS 8.0
+supports TLS 1.2 and TLS 1.3; to require TLS 1.3, use the following connection
+options (the server must also support TLS 1.3):
+
+```js
+options: {
+  encrypt: 'strict',
+  cryptoCredentialsDetails: {
+    minVersion: 'TLSv1.3'
+  }
+}
+```
+
+For a server certificate issued by a private CA, provide the CA certificate
+through `cryptoCredentialsDetails.ca` rather than disabling certificate validation.
+
 <a name="documentation"></a>
 ## Documentation
 More documentation and code samples are available at [tediousjs.github.io/tedious/](https://tediousjs.github.io/tedious/)
