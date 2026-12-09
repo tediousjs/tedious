@@ -3342,6 +3342,7 @@ class Connection extends EventEmitter {
 
   execute(request: Request, parameters?: { [key: string]: unknown }, options?: ExecutionOptions) {
     const executeParameters: ResolvedParameter[] = [];
+    let vectorValidationFailed = false;
 
     executeParameters.push(this.resolveRequestParameter({
       type: TYPES.Int,
@@ -3368,15 +3369,24 @@ class Connection extends EventEmitter {
           if (parameter.type !== TYPES.Vector) {
             throw error;
           }
+          vectorValidationFailed = true;
           throw new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM', { cause: error });
         }
       }
     } catch (error: any) {
-      request.error = error;
+      const activeVectorExecution = vectorValidationFailed && this.request === request;
+      if (!activeVectorExecution) {
+        request.error = error;
+      }
+      const callback = request.userCallback;
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        request.callback(error);
+        if (activeVectorExecution) {
+          callback.call(request, error);
+        } else {
+          request.callback(error);
+        }
       });
 
       return;

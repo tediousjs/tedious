@@ -227,6 +227,60 @@ describe('VECTOR declaration compatibility', function() {
     });
   }
 
+  for (const originalError of [undefined, new RequestError('original execution failure', 'EREQUEST')]) {
+    it(`isolates an overlapping VECTOR execute validation failure from the active request's ${originalError ? 'error' : 'success'}`, async function() {
+      const connection = new Connection({ server: 'localhost' });
+      const callbackErrors: (Error | null | undefined)[] = [];
+      const request = new Request('SELECT @v UNION ALL SELECT @v', (error) => { callbackErrors.push(error); });
+      request.addParameter('v', TYPES.Vector, new Float32Array([1, 2, 3]));
+      const send = sinon.stub(connection, 'makeRequest').callsFake((request) => request.callback(undefined));
+      connection.prepare(request);
+      send.callsFake((request) => {
+        connection.request = request;
+        request.error = originalError;
+      });
+      const completed = sinon.spy();
+      const canceled = sinon.spy(request, 'cancel');
+      request.on('requestCompleted', completed);
+      const rows: unknown[] = [];
+      const controller = new AbortController();
+      request.on('row', (row) => {
+        rows.push(row);
+        if (rows.length === 1) {
+          connection.execute(request, { v: new Float32Array([1, 2]) }, { signal: controller.signal });
+        }
+      });
+
+      connection.execute(request, { v: new Float32Array([4, 5, 6]) });
+      const callback = request.callback;
+      request.canceled = true;
+      request.emit('row', [4, 5, 6]);
+      assert.isEmpty(callbackErrors);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.lengthOf(callbackErrors, 1);
+      assert.instanceOf(callbackErrors[0], RequestError);
+      assert.strictEqual((callbackErrors[0] as RequestError).code, 'EPARAM');
+      assert.strictEqual(request.error, originalError);
+      assert.strictEqual(request.callback, callback);
+      assert.strictEqual(connection.request, request);
+      assert.isTrue(request.canceled);
+      assert.isFalse(canceled.called);
+      assert.isFalse(completed.called);
+      assert.lengthOf(getEventListeners(controller.signal, 'abort'), 0);
+      assert.strictEqual(send.callCount, 2);
+
+      request.emit('row', [4, 5, 6]);
+      connection.request = undefined;
+      request.callback(request.error, 2);
+      assert.deepEqual(rows, [[4, 5, 6], [4, 5, 6]]);
+      assert.lengthOf(callbackErrors, 2);
+      assert.strictEqual(callbackErrors[1], originalError);
+      assert.strictEqual(completed.callCount, 1);
+      assert.isFalse(request.canceled);
+    });
+  }
+
   it('keeps metadata from the successful prepare if a subsequent prepare fails', function() {
     const connection = new Connection({ server: 'localhost' });
     const request = new Request('SELECT @v', () => {});
