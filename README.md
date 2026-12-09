@@ -52,6 +52,7 @@ public/developer range. These are not Microsoft-assigned registrations.
 | `N8n` | `C007` |
 | `NodeRedMssqlPlus` | `C008` |
 | `SqlTools` | `C009` |
+| `Drizzle` | `C00A` |
 
 Custom integer IDs from `0` to `65535` are also accepted and sent as uppercase
 hexadecimal. The identity is explicit, not inferred from installed dependencies

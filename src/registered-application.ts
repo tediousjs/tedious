@@ -15,5 +15,6 @@ export enum RegisteredApplication {
   LoopBack = 0xC006,
   N8n = 0xC007,
   NodeRedMssqlPlus = 0xC008,
-  SqlTools = 0xC009
+  SqlTools = 0xC009,
+  Drizzle = 0xC00A
 }
