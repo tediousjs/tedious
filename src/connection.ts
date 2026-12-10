@@ -27,6 +27,7 @@ import PreloginPayload from './prelogin-payload';
 import Login7Payload from './login7-payload';
 import NTLMResponsePayload from './ntlm-payload';
 import Request from './request';
+import { abortError, type ExecutionOptions } from './execution-options';
 import RpcRequestPayload from './rpcrequest-payload';
 import SqlBatchPayload from './sqlbatch-payload';
 import MessageIO from './message-io';
@@ -59,7 +60,7 @@ type BeginTransactionCallback =
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until this callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    * @param transactionDescriptor A Buffer that describe the transaction
    */
   (err: Error | null | undefined, transactionDescriptor?: Buffer) => void
@@ -73,7 +74,7 @@ type SaveTransactionCallback =
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until this callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    */
   (err: Error | null | undefined) => void;
 
@@ -86,7 +87,7 @@ type CommitTransactionCallback =
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until this callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    */
   (err: Error | null | undefined) => void;
 
@@ -99,7 +100,7 @@ type RollbackTransactionCallback =
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until this callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    */
   (err: Error | null | undefined) => void;
 
@@ -113,7 +114,7 @@ type ResetCallback =
    * As only one request at a time may be executed on a connection, another
    * request should not be initiated until this callback is called
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    */
   (err: Error | null | undefined) => void;
 
@@ -132,7 +133,7 @@ type TransactionCallback<T extends (err: Error | null | undefined, ...args: any[
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until the completion callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    * @param txDone If no error occurred, a function to be called to commit or rollback the transaction.
    */
   (err: Error | null | undefined, txDone?: TransactionDone<T>) => void;
@@ -453,25 +454,25 @@ export interface ConnectionConfiguration {
 
 interface DebugOptions {
   /**
-   * A boolean, controlling whether [[debug]] events will be emitted with text describing packet data details
+   * A boolean, controlling whether {@link Connection.on | `debug`} events will be emitted with text describing packet data details
    *
    * (default: `false`)
    */
   data: boolean;
   /**
-   * A boolean, controlling whether [[debug]] events will be emitted with text describing packet details
+   * A boolean, controlling whether {@link Connection.on | `debug`} events will be emitted with text describing packet details
    *
    * (default: `false`)
    */
   packet: boolean;
   /**
-   * A boolean, controlling whether [[debug]] events will be emitted with text describing packet payload details
+   * A boolean, controlling whether {@link Connection.on | `debug`} events will be emitted with text describing packet payload details
    *
    * (default: `false`)
    */
   payload: boolean;
   /**
-   * A boolean, controlling whether [[debug]] events will be emitted with text describing token stream tokens
+   * A boolean, controlling whether {@link Connection.on | `debug`} events will be emitted with text describing token stream tokens
    *
    * (default: `false`)
    */
@@ -490,15 +491,15 @@ interface AuthenticationOptions {
   /**
    * Different options for authentication types:
    *
-   * * `default`: [[DefaultAuthentication.options]]
-   * * `ntlm` :[[NtlmAuthentication]]
-   * * `token-credential`: [[CredentialChainAuthentication.options]]
-   * * `azure-active-directory-password` : [[AzureActiveDirectoryPasswordAuthentication.options]]
-   * * `azure-active-directory-access-token` : [[AzureActiveDirectoryAccessTokenAuthentication.options]]
-   * * `azure-active-directory-msi-vm` : [[AzureActiveDirectoryMsiVmAuthentication.options]]
-   * * `azure-active-directory-msi-app-service` : [[AzureActiveDirectoryMsiAppServiceAuthentication.options]]
-   * * `azure-active-directory-service-principal-secret` : [[AzureActiveDirectoryServicePrincipalSecret.options]]
-   * * `azure-active-directory-default` : [[AzureActiveDirectoryDefaultAuthentication.options]]
+   * * `default`: {@link DefaultAuthentication.options}
+   * * `ntlm` :{@link NtlmAuthentication}
+   * * `token-credential`: {@link TokenCredentialAuthentication.options}
+   * * `azure-active-directory-password` : {@link AzureActiveDirectoryPasswordAuthentication.options}
+   * * `azure-active-directory-access-token` : {@link AzureActiveDirectoryAccessTokenAuthentication.options}
+   * * `azure-active-directory-msi-vm` : {@link AzureActiveDirectoryMsiVmAuthentication.options}
+   * * `azure-active-directory-msi-app-service` : {@link AzureActiveDirectoryMsiAppServiceAuthentication.options}
+   * * `azure-active-directory-service-principal-secret` : {@link AzureActiveDirectoryServicePrincipalSecret.options}
+   * * `azure-active-directory-default` : {@link AzureActiveDirectoryDefaultAuthentication.options}
    */
   options?: any;
 }
@@ -520,14 +521,14 @@ export interface ConnectionOptions {
 
   /**
    * A boolean, controlling whether the column names returned will have the first letter converted to lower case
-   * (`true`) or not. This value is ignored if you provide a [[columnNameReplacer]].
+   * (`true`) or not. This value is ignored if you provide a {@link columnNameReplacer}.
    *
    * (default: `false`).
    */
   camelCaseColumns?: boolean;
 
   /**
-   * The number of milliseconds before the [[Request.cancel]] (abort) of a request is considered failed
+   * The number of milliseconds before the {@link Request.cancel} (abort) of a request is considered failed
    *
    * (default: `5000`).
    */
@@ -702,8 +703,8 @@ export interface ConnectionOptions {
   encrypt?: string | boolean;
 
   /**
-   * By default, if the database requested by [[database]] cannot be accessed,
-   * the connection will fail with an error. However, if [[fallbackToDefaultDb]] is
+   * By default, if the database requested by {@link database} cannot be accessed,
+   * the connection will fail with an error. However, if {@link fallbackToDefaultDb} is
    * set to `true`, then the user's default database will be used instead
    *
    * (default: `false`)
@@ -717,7 +718,7 @@ export interface ConnectionOptions {
    *
    * (no default)
    *
-   * Mutually exclusive with [[port]].
+   * Mutually exclusive with {@link port}.
    */
   instanceName?: string | undefined;
 
@@ -779,7 +780,7 @@ export interface ConnectionOptions {
   /**
    * Port to connect to (default: `1433`).
    *
-   * Mutually exclusive with [[instanceName]]
+   * Mutually exclusive with {@link instanceName}
    */
   port?: number | undefined;
 
@@ -802,9 +803,9 @@ export interface ConnectionOptions {
 
   /**
    * A boolean, that when true will expose received rows in Requests done related events:
-   * * [[Request.Event_doneInProc]]
-   * * [[Request.Event_doneProc]]
-   * * [[Request.Event_done]]
+   * * {@link Request.on | `doneInProc`}
+   * * {@link Request.on | `doneProc`}
+   * * {@link Request.on | `done`}
    *
    * (default: `false`)
    *
@@ -814,7 +815,7 @@ export interface ConnectionOptions {
   rowCollectionOnDone?: boolean;
 
   /**
-   * A boolean, that when true will expose received rows in Requests' completion callback.See [[Request.constructor]].
+   * A boolean, that when true will expose received rows in Requests' completion callback.See {@link Request.constructor}.
    *
    * (default: `false`)
    *
@@ -921,7 +922,7 @@ async function withAbortRace<T>(signal: AbortSignal, func: (signalAborted: Promi
 }
 
 /**
- * A [[Connection]] instance represents a single connection to a database server.
+ * A {@link Connection} instance represents a single connection to a database server.
  *
  * ```js
  * var Connection = require('tedious').Connection;
@@ -935,10 +936,10 @@ async function withAbortRace<T>(signal: AbortSignal, func: (signalAborted: Promi
  * var connection = new Connection(config);
  * ```
  *
- * Only one request at a time may be executed on a connection. Once a [[Request]]
- * has been initiated (with [[Connection.callProcedure]], [[Connection.execSql]],
- * or [[Connection.execSqlBatch]]), another should not be initiated until the
- * [[Request]]'s completion callback is called.
+ * Only one request at a time may be executed on a connection. Once a {@link Request}
+ * has been initiated (with {@link Connection.callProcedure}, {@link Connection.execSql},
+ * or {@link Connection.execSqlBatch}), another should not be initiated until the
+ * {@link Request}'s completion callback is called.
  */
 class Connection extends EventEmitter {
   /**
@@ -1075,9 +1076,25 @@ class Connection extends EventEmitter {
   declare attentionSent: boolean;
 
   /**
+   * Aborted to cancel the execution of the current request, with the error
+   * that the request completes with as the reason. Whatever cancels the
+   * execution - `cancel()`, the request timeout or the abort signal of the
+   * execution - aborts it, and the first one to do so determines the error.
+   *
+   * `makeRequest` creates a new controller for every execution, which is
+   * released once the execution completed.
+   *
    * @private
    */
-  declare _cancelAfterRequestSent: () => void;
+  declare requestController: undefined | AbortController;
+
+  /**
+   * Removes the listeners that abort {@link requestController}: the ones on
+   * the request's `cancel` event and on the execution's abort signal.
+   *
+   * @private
+   */
+  declare removeRequestCancelListeners: undefined | (() => void);
 
   /**
    * @private
@@ -1820,12 +1837,8 @@ class Connection extends EventEmitter {
     this.state = this.STATE.INITIALIZED;
 
     this.attentionSent = false;
-
-    this._cancelAfterRequestSent = () => {
-      this.messageIo.sendMessage(TYPE.ATTENTION);
-      this.attentionSent = true;
-      this.createCancelTimer();
-    };
+    this.requestController = undefined;
+    this.removeRequestCancelListeners = undefined;
 
     this._onSocketClose = () => {
       this.socketClose();
@@ -1900,7 +1913,7 @@ class Connection extends EventEmitter {
     event: 'connect',
     /**
      * @param err If successfully connected, will be falsy. If there was a
-     *   problem (with either connecting or validation), will be an [[Error]] object.
+     *   problem (with either connecting or validation), will be an {@link Error} object.
      */
     listener: (err: Error | undefined) => void
   ): this
@@ -1929,7 +1942,7 @@ class Connection extends EventEmitter {
   /**
    * The connection has ended.
    *
-   * This may be as a result of the client calling [[close]], the server
+   * This may be as a result of the client calling {@link close}, the server
    * closing the connection, or a network error.
    */
   on(event: 'end', listener: () => void): this
@@ -2026,7 +2039,7 @@ class Connection extends EventEmitter {
   /**
    * Closes the connection to the database.
    *
-   * The [[Event_end]] will be emitted once the connection has been closed.
+   * The {@link Connection.on | `end` event} will be emitted once the connection has been closed.
    */
   close() {
     this.closeController?.abort(new ConnectionError('Connection closed before the connection was established.', 'ECLOSE'));
@@ -2194,7 +2207,7 @@ class Connection extends EventEmitter {
    */
   cleanupConnection() {
     if (!this.closed) {
-      this.clearRequestTimer();
+      this.releaseRequestController();
       this.clearCancelTimer();
       this.closeConnection();
 
@@ -2382,10 +2395,52 @@ class Connection extends EventEmitter {
   requestTimeout() {
     this.requestTimer = undefined;
     const request = this.request!;
-    request.cancel();
+
     const timeout = (request.timeout !== undefined) ? request.timeout : this.config.options.requestTimeout;
     const message = 'Timeout: Request failed to complete in ' + timeout + 'ms';
-    request.error = new RequestError(message, 'ETIMEOUT');
+
+    // A request that was canceled already, e.g. via `cancel()` or an abort
+    // signal, keeps the error of that cancellation.
+    this.abortRequest(new RequestError(message, 'ETIMEOUT'));
+  }
+
+  /**
+   * Cancel the execution of the current request, which then completes with
+   * the given error - unless it was canceled already, in which case it keeps
+   * the error of that cancellation.
+   *
+   * @private
+   */
+  abortRequest(error: Error, markRequestCanceled = true) {
+    const controller = this.requestController;
+    if (controller === undefined || controller.signal.aborted) {
+      return;
+    }
+
+    controller.abort(error);
+
+    // Mark the request as canceled, as `cancel()` does, if it was canceled
+    // otherwise, e.g. by its request timeout. This makes its token handlers
+    // discard the rest of the response.
+    if (markRequestCanceled) {
+      this.request?.cancel();
+    }
+  }
+
+  /**
+   * Stop canceling the execution of the current request, once it completed:
+   * clear its request timer, and remove the listeners on its `cancel` event
+   * and on its abort signal. Nothing can abort the released controller after
+   * that, so the listeners on its signal are left to be garbage collected
+   * with it.
+   *
+   * @private
+   */
+  releaseRequestController() {
+    this.clearRequestTimer();
+    this.removeRequestCancelListeners?.();
+    this.removeRequestCancelListeners = undefined;
+    this.requestController = undefined;
   }
 
   /**
@@ -2714,16 +2769,29 @@ class Connection extends EventEmitter {
   }
 
   /**
-   * Execute the SQL batch represented by [[Request]].
-   * There is no param support, and unlike [[execSql]],
+   * Execute the SQL batch represented by {@link Request}.
+   * There is no param support, and unlike {@link execSql},
    * it is not likely that SQL Server will reuse the execution plan it generates for the SQL.
    *
-   * In almost all cases, [[execSql]] will be a better choice.
+   * In almost all cases, {@link execSql} will be a better choice.
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    */
-  execSqlBatch(request: Request) {
-    this.makeRequest(request, TYPE.SQL_BATCH, new SqlBatchPayload(request.sqlTextOrProcedure!, this.currentTransactionDescriptor(), this.config.options));
+  execSqlBatch(request: Request): void
+
+  /**
+   * Execute the SQL batch represented by {@link Request}, with the given
+   * options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  execSqlBatch(request: Request, options?: ExecutionOptions): void
+
+  execSqlBatch(request: Request, options?: ExecutionOptions) {
+    this.makeRequest(request, TYPE.SQL_BATCH, new SqlBatchPayload(request.sqlTextOrProcedure!, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
@@ -2734,21 +2802,34 @@ class Connection extends EventEmitter {
   }
 
   /**
-   *  Execute the SQL represented by [[Request]].
+   *  Execute the SQL represented by {@link Request}.
    *
    * As `sp_executesql` is used to execute the SQL, if the same SQL is executed multiples times
    * using this function, the SQL Server query optimizer is likely to reuse the execution plan it generates
    * for the first execution. This may also result in SQL server treating the request like a stored procedure
-   * which can result in the [[Event_doneInProc]] or [[Event_doneProc]] events being emitted instead of the
-   * [[Event_done]] event you might expect. Using [[execSqlBatch]] will prevent this from occurring but may have a negative performance impact.
+   * which can result in the {@link Request.on | `doneInProc`} or {@link Request.on | `doneProc`} events being emitted instead of the
+   * {@link Request.on | `done`} event you might expect. Using {@link execSqlBatch} will prevent this from occurring but may have a negative performance impact.
    *
    * Beware of the way that scoping rules apply, and how they may [affect local temp tables](http://weblogs.sqlteam.com/mladenp/archive/2006/11/03/17197.aspx)
-   * If you're running in to scoping issues, then [[execSqlBatch]] may be a better choice.
+   * If you're running in to scoping issues, then {@link execSqlBatch} may be a better choice.
    * See also [issue #24](https://github.com/pekim/tedious/issues/24)
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    */
-  execSql(request: Request) {
+  execSql(request: Request): void
+
+  /**
+   * Execute the SQL represented by {@link Request}, with the given options
+   * for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  execSql(request: Request, options?: ExecutionOptions): void
+
+  execSql(request: Request, options?: ExecutionOptions) {
     try {
       request.validateParameters(this.databaseCollation, this.config.options);
     } catch (error: any) {
@@ -2788,13 +2869,23 @@ class Connection extends EventEmitter {
       parameters.push(...request.resolvedParameters);
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_ExecuteSql, parameters, this.currentTransactionDescriptor(), this.config.options));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_ExecuteSql, parameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
    * Creates a new BulkLoad instance.
    *
-   * @param table The name of the table to bulk-insert into.
+   * `table` is inserted into the generated SQL as-is, so it can be any T-SQL
+   * table reference, like `MyTable`, `dbo.MyTable`, `[my schema].[my table]` or
+   * `#tempTable`. Because it is not quoted or escaped, never build it from
+   * untrusted input. If a name can contain special characters, quote each part
+   * yourself as a delimited identifier, doubling any `]` (e.g. `[my]]table]`).
+   *
+   * The same applies to the column names used as keys of `options.order`.
+   * Column names passed to {@link BulkLoad.addColumn} are quoted and escaped
+   * by tedious.
+   *
+   * @param table The T-SQL reference of the table to bulk-insert into. It is used as-is, without quoting or escaping.
    * @param options A set of bulk load options.
    */
   newBulkLoad(table: string, callback: BulkLoadCallback): BulkLoad
@@ -2816,7 +2907,7 @@ class Connection extends EventEmitter {
   }
 
   /**
-   * Execute a [[BulkLoad]].
+   * Execute a {@link BulkLoad}.
    *
    * ```js
    * // We want to perform a bulk load into a table with the following format:
@@ -2876,13 +2967,27 @@ class Connection extends EventEmitter {
    * connection.execBulkLoad(bulkLoad, employees());
    * ```
    *
-   * @param bulkLoad A previously created [[BulkLoad]].
-   * @param rows A [[Iterable]] or [[AsyncIterable]] that contains the rows that should be bulk loaded.
+   * @param bulkLoad A previously created {@link BulkLoad}.
+   * @param rows A {@link Iterable} or {@link AsyncIterable} that contains the rows that should be bulk loaded.
    */
   execBulkLoad(bulkLoad: BulkLoad, rows: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>): void
 
-  execBulkLoad(bulkLoad: BulkLoad, rows?: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>) {
+  /**
+   * Execute a {@link BulkLoad}, with the given options for this execution,
+   * e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param bulkLoad A previously created {@link BulkLoad}.
+   * @param rows A {@link Iterable} or {@link AsyncIterable} that contains the rows that should be bulk loaded.
+   * @param options Options of this execution.
+   */
+  execBulkLoad(bulkLoad: BulkLoad, rows: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>, options?: ExecutionOptions): void
+
+  execBulkLoad(bulkLoad: BulkLoad, rows?: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>, options?: ExecutionOptions) {
     bulkLoad.executionStarted = true;
+
+    const signal = options?.signal;
 
     // Owns the row source from here on: the first row is requested now,
     // the rest are read once the server has accepted the `INSERT BULK`
@@ -2902,6 +3007,7 @@ class Connection extends EventEmitter {
         }
         payload.close();
         bulkLoad.error = error;
+
         bulkLoad.callback(error);
         return;
       }
@@ -2913,24 +3019,45 @@ class Connection extends EventEmitter {
         payload.close();
       }
 
-      this.makeRequest(bulkLoad, TYPE.BULK_LOAD, payload);
+      this.makeRequest(bulkLoad, TYPE.BULK_LOAD, payload, signal);
     });
 
     bulkLoad.once('cancel', onCancel);
 
-    this.execSqlBatch(request);
+    // The signal is passed on to both requests a bulk load consists of, the
+    // `INSERT BULK` statement and the rows, so that, as for any other
+    // request, it is only listened to once `makeRequest` accepted the
+    // request. A bulk load that is rejected, e.g. because it is executed
+    // again while it is still in progress, is then not affected by its
+    // signal. If the signal is aborted already, the `INSERT BULK` statement
+    // is not sent, and its abort error completes the bulk load above.
+    this.execSqlBatch(request, { signal });
   }
 
   /**
    * Prepare the SQL represented by the request.
    *
    * The request can then be used in subsequent calls to
-   * [[execute]] and [[unprepare]]
+   * {@link execute} and {@link unprepare}
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    *   Parameters only require a name and type. Parameter values are ignored.
    */
-  prepare(request: Request) {
+  prepare(request: Request): void
+
+  /**
+   * Prepare the SQL represented by the request, with the given options for
+   * this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   *   Parameters only require a name and type. Parameter values are ignored.
+   * @param options Options of this execution.
+   */
+  prepare(request: Request, options?: ExecutionOptions): void
+
+  prepare(request: Request, options?: ExecutionOptions) {
     const parameters: ResolvedParameter[] = [];
 
     parameters.push(this.resolveRequestParameter({
@@ -2966,13 +3093,13 @@ class Connection extends EventEmitter {
     request.preparing = true;
 
     // The prepared statement's handle is stored by the `RequestTokenHandler`.
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Prepare, parameters, this.currentTransactionDescriptor(), this.config.options));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Prepare, parameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
    * Release the SQL Server resources associated with a previously prepared request.
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    *   Parameters only require a name and type.
    *   Parameter values are ignored.
    */
@@ -2996,13 +3123,30 @@ class Connection extends EventEmitter {
   /**
    * Execute previously prepared SQL, using the supplied parameters.
    *
-   * @param request A previously prepared [[Request]].
+   * @param request A previously prepared {@link Request}.
    * @param parameters  An object whose names correspond to the names of
-   *   parameters that were added to the [[Request]] before it was prepared.
+   *   parameters that were added to the {@link Request} before it was prepared.
    *   The object's values are passed as the parameters' values when the
    *   request is executed.
    */
-  execute(request: Request, parameters?: { [key: string]: unknown }) {
+  execute(request: Request, parameters?: { [key: string]: unknown }): void
+
+  /**
+   * Execute previously prepared SQL, using the supplied parameters, with the
+   * given options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A previously prepared {@link Request}.
+   * @param parameters  An object whose names correspond to the names of
+   *   parameters that were added to the {@link Request} before it was prepared.
+   *   The object's values are passed as the parameters' values when the
+   *   request is executed.
+   * @param options Options of this execution.
+   */
+  execute(request: Request, parameters?: { [key: string]: unknown }, options?: ExecutionOptions): void
+
+  execute(request: Request, parameters?: { [key: string]: unknown }, options?: ExecutionOptions) {
     const executeParameters: ResolvedParameter[] = [];
 
     executeParameters.push(this.resolveRequestParameter({
@@ -3036,15 +3180,28 @@ class Connection extends EventEmitter {
       return;
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Execute, executeParameters, this.currentTransactionDescriptor(), this.config.options));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Execute, executeParameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
-   * Call a stored procedure represented by [[Request]].
+   * Call a stored procedure represented by {@link Request}.
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    */
-  callProcedure(request: Request) {
+  callProcedure(request: Request): void
+
+  /**
+   * Call a stored procedure represented by {@link Request}, with the given
+   * options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  callProcedure(request: Request, options?: ExecutionOptions): void
+
+  callProcedure(request: Request, options?: ExecutionOptions) {
     try {
       request.validateParameters(this.databaseCollation, this.config.options);
     } catch (error: any) {
@@ -3058,7 +3215,7 @@ class Connection extends EventEmitter {
       return;
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(request.sqlTextOrProcedure!, request.resolvedParameters, this.currentTransactionDescriptor(), this.config.options));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(request.sqlTextOrProcedure!, request.resolvedParameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
@@ -3103,7 +3260,7 @@ class Connection extends EventEmitter {
   /**
    * Commit a transaction.
    *
-   * There should be an active transaction - that is, [[beginTransaction]]
+   * There should be an active transaction - that is, {@link beginTransaction}
    * should have been previously called.
    *
    * @param callback
@@ -3129,7 +3286,7 @@ class Connection extends EventEmitter {
   /**
    * Rollback a transaction.
    *
-   * There should be an active transaction - that is, [[beginTransaction]]
+   * There should be an active transaction - that is, {@link beginTransaction}
    * should have been previously called.
    *
    * @param callback
@@ -3155,7 +3312,7 @@ class Connection extends EventEmitter {
   /**
    * Set a savepoint within a transaction.
    *
-   * There should be an active transaction - that is, [[beginTransaction]]
+   * There should be an active transaction - that is, {@link beginTransaction}
    * should have been previously called.
    *
    * @param callback
@@ -3179,8 +3336,8 @@ class Connection extends EventEmitter {
    * Run the given callback after starting a transaction, and commit or
    * rollback the transaction afterwards.
    *
-   * This is a helper that employs [[beginTransaction]], [[commitTransaction]],
-   * [[rollbackTransaction]], and [[saveTransaction]] to greatly simplify the
+   * This is a helper that employs {@link beginTransaction}, {@link commitTransaction},
+   * {@link rollbackTransaction}, and {@link saveTransaction} to greatly simplify the
    * use of database transactions and automatically handle transaction nesting.
    *
    * @param cb
@@ -3252,7 +3409,7 @@ class Connection extends EventEmitter {
   /**
    * @private
    */
-  makeRequest(request: Request | BulkLoad, packetType: number, payload: (Iterable<Buffer> | AsyncIterable<Buffer>) & { toString: (indent?: string) => string }) {
+  makeRequest(request: Request | BulkLoad, packetType: number, payload: (Iterable<Buffer> | AsyncIterable<Buffer>) & { toString: (indent?: string) => string }, signal?: AbortSignal) {
     // Clear any error left over from a previous execution of this request,
     // even if the request is rejected before being sent.
     request.error = undefined;
@@ -3261,82 +3418,131 @@ class Connection extends EventEmitter {
       const message = 'Requests can only be made in the ' + this.STATE.LOGGED_IN.name + ' state, not the ' + this.state.name + ' state';
       this.debug.log(message);
       request.callback(new RequestError(message, 'EINVALIDSTATE'));
-    } else if (request.canceled) {
+      return;
+    }
+
+    // A request that was canceled before it was executed, or whose signal is
+    // aborted already, is not sent at all.
+    if (request.canceled) {
       process.nextTick(() => {
         request.callback(new RequestError('Canceled.', 'ECANCEL'));
       });
+      return;
+    }
+
+    if (signal?.aborted) {
+      const error = abortError(signal);
+      process.nextTick(() => {
+        request.callback(error);
+      });
+      return;
+    }
+
+    if (packetType === TYPE.SQL_BATCH) {
+      this.isSqlBatch = true;
     } else {
-      if (packetType === TYPE.SQL_BATCH) {
-        this.isSqlBatch = true;
-      } else {
-        this.isSqlBatch = false;
+      this.isSqlBatch = false;
+    }
+
+    this.request = request;
+    this.attentionSent = false;
+    request.connection! = this;
+    request.rowCount! = 0;
+    request.rows! = [];
+    request.rst! = [];
+
+    // This execution is canceled by aborting its controller, with the error
+    // the request then completes with: by `cancel()`, by the request timeout
+    // (see `requestTimeout`), or by the execution's abort signal. The
+    // request's `cancel` event and the signal are only listened to once the
+    // request is accepted: a rejected execution must not affect the request,
+    // which might still be executing another time.
+    const controller = new AbortController();
+    this.requestController = controller;
+
+    const onCancel = () => {
+      // The request is canceled already, so it is not marked again: a
+      // rejected execution of it, started from another `cancel` listener,
+      // may have reset `canceled` in the meantime, and the `cancel` event
+      // must only be emitted once.
+      this.abortRequest(new RequestError('Canceled.', 'ECANCEL'), false);
+    };
+    const onSignalAbort = () => {
+      this.abortRequest(abortError(signal!));
+    };
+
+    request.once('cancel', onCancel);
+    signal?.addEventListener('abort', onSignalAbort, { once: true });
+    this.removeRequestCancelListeners = () => {
+      request.removeListener('cancel', onCancel);
+      signal?.removeEventListener('abort', onSignalAbort);
+    };
+
+    // Whether the request message was sent off in full.
+    let messageSent = false;
+
+    // This listener is registered before any other listener of the
+    // controller's signal (e.g. the `SentClientRequest` state's), and so
+    // always runs first. Those rely on `attentionSent` being set already.
+    controller.signal.addEventListener('abort', () => {
+      if (messageSent) {
+        // The server received the whole request message, so it has to be
+        // told to stop processing it with an attention message.
+        this.messageIo.sendMessage(TYPE.ATTENTION);
+        this.attentionSent = true;
+        this.createCancelTimer();
+        return;
       }
 
-      this.request = request;
-      this.attentionSent = false;
-      request.connection! = this;
-      request.rowCount! = 0;
-      request.rows! = [];
-      request.rst! = [];
+      payloadStream.unpipe(message);
+      payloadStream.destroy();
 
-      const onCancel = () => {
-        payloadStream.unpipe(message);
-        payloadStream.destroy();
+      // The request error might already be set, e.g. if the payload
+      // stream errored before the cancellation.
+      request.error ??= controller.signal.reason;
 
-        // The request error might already be set, e.g. if the payload
-        // stream errored before the cancellation.
-        request.error ??= new RequestError('Canceled.', 'ECANCEL');
+      // set the ignore bit and end the message.
+      message.ignore = true;
+      message.end();
 
-        // set the ignore bit and end the message.
-        message.ignore = true;
-        message.end();
+      // The server responds to the ignored message like to any other
+      // request message. If that response never arrives (e.g. because
+      // the server has become unresponsive), the cancel timer ensures
+      // the canceled request still completes.
+      this.createCancelTimer();
 
-        // The server responds to the ignored message like to any other
-        // request message. If that response never arrives (e.g. because
-        // the server has become unresponsive), the cancel timer ensures
-        // the canceled request still completes.
-        this.createCancelTimer();
+      if (request instanceof Request && request.paused) {
+        // resume the request if it was paused so we can read the remaining tokens
+        request.resume();
+      }
+    }, { once: true });
 
-        if (request instanceof Request && request.paused) {
-          // resume the request if it was paused so we can read the remaining tokens
-          request.resume();
-        }
-      };
+    this.createRequestTimer();
 
-      request.once('cancel', onCancel);
+    const message = new Message({ type: packetType, resetConnection: this.resetConnectionOnNextRequest });
+    this.messageIo.outgoingMessageStream.write(message);
+    this.transitionTo(this.STATE.SENT_CLIENT_REQUEST);
 
-      this.createRequestTimer();
+    message.once('finish', () => {
+      messageSent = true;
 
-      const message = new Message({ type: packetType, resetConnection: this.resetConnectionOnNextRequest });
-      this.messageIo.outgoingMessageStream.write(message);
-      this.transitionTo(this.STATE.SENT_CLIENT_REQUEST);
-
-      message.once('finish', () => {
-        request.removeListener('cancel', onCancel);
-        // Prepend the listener so it always runs before the
-        // `SentClientRequest` state's `cancel` handler, regardless of the
-        // order in which the two were registered. The latter relies on
-        // `attentionSent` already being set, which only this listener does.
-        request.prependOnceListener('cancel', this._cancelAfterRequestSent);
-
-        this.resetConnectionOnNextRequest = false;
-        this.debug.payload(function() {
-          return payload!.toString('  ');
-        });
+      this.resetConnectionOnNextRequest = false;
+      this.debug.payload(function() {
+        return payload!.toString('  ');
       });
+    });
 
-      const payloadStream = Readable.from(payload);
-      payloadStream.once('error', (error) => {
-        payloadStream.unpipe(message);
+    const payloadStream = Readable.from(payload);
+    payloadStream.once('error', (error) => {
+      payloadStream.unpipe(message);
 
-        // Only set a request error if no error was set yet.
-        request.error ??= error;
+      // Only set a request error if no error was set yet.
+      request.error ??= error;
 
-        message.ignore = true;
-        message.end();
-      });
-      payloadStream.pipe(message);
-    }
+      message.ignore = true;
+      message.end();
+    });
+    payloadStream.pipe(message);
   }
 
   /**
@@ -3835,11 +4041,10 @@ Connection.prototype.STATE = {
         // event on the parser's internal stream and crash the process.
         const onParserError = (err: Error) => {
           // The request is about to fail through the socket error path, so
-          // detach its listeners first: a late `cancel()` must not write an
-          // attention packet to the destroyed socket. (On the canceled-drain
-          // path below these were never attached, and removal is a no-op.)
-          this.request?.removeListener('cancel', this._cancelAfterRequestSent);
-          this.request?.removeListener('cancel', onCancel);
+          // detach its listeners first. (On the canceled-drain path below
+          // these were never attached, and removal is a no-op.) Failing the
+          // request releases its controller, so a late `cancel()` does not
+          // write an attention packet to the destroyed socket.
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
@@ -3855,7 +4060,11 @@ Connection.prototype.STATE = {
         // no-ops), and need to ensure the next message (containing the
         // attention acknowledgement) is handled by the `SENT_ATTENTION`
         // state.
-        if (this.request?.canceled && this.attentionSent) {
+        //
+        // This asks the execution's controller, not `request.canceled`: a
+        // rejected execution of the same request (e.g. one started from a
+        // `cancel` listener) resets `canceled` while this one is canceled.
+        if (this.requestController?.signal.aborted && this.attentionSent) {
           return this.transitionTo(this.STATE.SENT_ATTENTION);
         }
 
@@ -3874,7 +4083,7 @@ Connection.prototype.STATE = {
           onPause();
         }
 
-        const onCancel = () => {
+        const onAbort = () => {
           // If the request was canceled before the request message was
           // fully sent, the message was terminated with the `IGNORE` bit
           // set and no attention message was sent. The server's response
@@ -3893,8 +4102,8 @@ Connection.prototype.STATE = {
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
-          // The `_cancelAfterRequestSent` callback will have sent a
-          // attention message, so now we need to also switch to
+          // The abort listener registered in `makeRequest` will have sent
+          // an attention message, so now we need to also switch to
           // the `SENT_ATTENTION` state to make sure the attention ack
           // message is processed correctly.
           this.transitionTo(this.STATE.SENT_ATTENTION);
@@ -3903,8 +4112,6 @@ Connection.prototype.STATE = {
         const onEndOfMessage = () => {
           tokenStreamParser.removeListener('error', onParserError);
 
-          this.request?.removeListener('cancel', this._cancelAfterRequestSent);
-          this.request?.removeListener('cancel', onCancel);
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
@@ -3914,9 +4121,11 @@ Connection.prototype.STATE = {
           // completes the cancellation.
           this.clearCancelTimer();
 
-          this.transitionTo(this.STATE.LOGGED_IN);
           const sqlRequest = this.request as Request;
           this.request = undefined;
+          this.releaseRequestController();
+          this.transitionTo(this.STATE.LOGGED_IN);
+
           if (this.config.options.tdsVersion < '7_2' && sqlRequest.error && this.isSqlBatch) {
             this.inTransaction = false;
           }
@@ -3924,7 +4133,10 @@ Connection.prototype.STATE = {
         };
 
         tokenStreamParser.once('end', onEndOfMessage);
-        this.request?.once('cancel', onCancel);
+
+        // Registered after the abort listener of `makeRequest`, so it always
+        // runs after that one, once the attention message was sent.
+        this.requestController?.signal.addEventListener('abort', onAbort, { once: true });
       })();
 
     },
@@ -3982,15 +4194,16 @@ Connection.prototype.STATE = {
           this.attentionSent = false;
           this.clearCancelTimer();
 
+          // The request completes with the error it was canceled with:
+          // `ECANCEL` for `cancel()`, `ETIMEOUT` for its request timeout, or
+          // an abort error for its abort signal.
           const sqlRequest = this.request!;
+          const error: Error = this.requestController!.signal.reason;
           this.request = undefined;
+          this.releaseRequestController();
           this.transitionTo(this.STATE.LOGGED_IN);
 
-          if (sqlRequest.error && sqlRequest.error instanceof RequestError && sqlRequest.error.code === 'ETIMEOUT') {
-            sqlRequest.callback(sqlRequest.error);
-          } else {
-            sqlRequest.callback(new RequestError('Canceled.', 'ECANCEL'));
-          }
+          sqlRequest.callback(error);
         }
       })().catch((err) => {
         process.nextTick(() => {

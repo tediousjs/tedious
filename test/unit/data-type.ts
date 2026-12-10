@@ -10,6 +10,18 @@ const options: InternalConnectionOptions = {} as InternalConnectionOptions;
 const optionsWithUTCFalse: InternalConnectionOptions = { useUTC: false } as InternalConnectionOptions;
 const optionsWithUTCTrue: InternalConnectionOptions = { useUTC: true } as InternalConnectionOptions;
 
+function utcDate(year: number, month: number, day: number) {
+  const value = new Date(0);
+  value.setUTCFullYear(year, month - 1, day);
+  return value;
+}
+
+function localDate(year: number, month: number, day: number) {
+  const value = new Date(2000, 0, 1);
+  value.setFullYear(year, month - 1, day);
+  return value;
+}
+
 function typeInfo(type: DataType, parameter: ParameterData, options: InternalConnectionOptions) {
   const buffer = new WritableTrackingBuffer();
   type.writeTypeInfo(buffer, parameter, options);
@@ -100,6 +112,42 @@ describe('Binary', function() {
       assert.deepEqual(buffer, expected);
     });
 
+    it('writes shorter values without padding or truncating them', function() {
+      const value = Buffer.from('JP');
+      const result = serialize(TYPES.Binary, { value, length: 4 }, options);
+      assert.deepEqual(result.length, Buffer.from([0x02, 0x00]));
+      assert.deepEqual(result.data, value);
+    });
+
+    it('defaults an unspecified length to the maximum length', function() {
+      const value = Buffer.from('JP');
+      const result = serialize(TYPES.Binary, { value }, options);
+      assert.deepEqual(result.length, Buffer.from([0x02, 0x00]));
+      assert.deepEqual(result.data, value);
+    });
+
+    it('treats a JavaScript null length as unspecified', function() {
+      const value = Buffer.from('JP');
+      // @ts-expect-error JavaScript callers can supply null for an optional length.
+      const result = serialize(TYPES.Binary, { value, length: null }, options);
+      assert.deepEqual(result.length, Buffer.from([0x02, 0x00]));
+      assert.deepEqual(result.data, value);
+    });
+
+    it('rejects values longer than the declared length before writing any bytes', function() {
+      for (const length of [0, 3]) {
+        const buffer = new WritableTrackingBuffer();
+        assert.throws(() => TYPES.Binary.writeValue(buffer, { value: Buffer.from('ABCDE'), length }, options),
+                      TypeError, `Binary value of 5 bytes exceeds the declared length of ${length}.`);
+        assert.strictEqual(buffer.length, 0);
+      }
+    });
+
+    it('rejects values longer than the default maximum length', function() {
+      assert.throws(() => serialize(TYPES.Binary, { value: Buffer.alloc(8001) }, options),
+                    TypeError, 'Binary value of 8001 bytes exceeds the declared length of 8000.');
+    });
+
     it('correctly converts `null` values', function() {
       const value = null;
       const expected = Buffer.from([]);
@@ -119,6 +167,15 @@ describe('Binary', function() {
 
       const result = typeInfo(type, parameter, options);
       assert.deepEqual(result, expected);
+    });
+  });
+
+  describe('.resolveLength', function() {
+    it('never infers a zero length from an empty buffer', function() {
+      const parameter = { type: TYPES.Binary, name: 'p', output: false };
+      assert.strictEqual(TYPES.Binary.resolveLength!({ ...parameter, value: Buffer.alloc(0) }), 1);
+      assert.strictEqual(TYPES.Binary.resolveLength!({ ...parameter, value: Buffer.from('JP') }), 2);
+      assert.strictEqual(TYPES.Binary.resolveLength!({ ...parameter, value: null }), 8000);
     });
   });
 });
@@ -228,6 +285,27 @@ describe('Date', function() {
         assert.deepEqual(buffer, expectedBuffer);
       }
     });
+
+    it('counts days from 0001-01-01 across calendar edge cases', function() {
+      for (const [year, month, day, expected] of [
+        [1, 1, 1, 0],
+        [99, 12, 31, 36158],
+        [100, 3, 1, 36218],
+        [1900, 2, 28, 693653],
+        [1900, 3, 1, 693654],
+        [2000, 2, 29, 730178],
+        [2000, 3, 1, 730179],
+        [9999, 12, 31, 3652058]
+      ]) {
+        for (const [value, opts] of [
+          [utcDate(year, month, day), optionsWithUTCTrue],
+          [localDate(year, month, day), optionsWithUTCFalse]
+        ] as [Date, InternalConnectionOptions][]) {
+          const buffer = serialize(TYPES.Date, { value }, opts).data;
+          assert.strictEqual(buffer.readUIntLE(0, 3), expected, `${year}-${month}-${day} (useUTC: ${opts.useUTC})`);
+        }
+      }
+    });
   });
 
   describe('.writeTypeInfo', function() {
@@ -277,6 +355,25 @@ describe('DateTime', function() {
         assert.strictEqual(buffer.readInt32LE(0), expectedNoOfDays);
       }
     });
+
+    it('counts days from 1900-01-01 across calendar edge cases', function() {
+      for (const [year, month, day, expected] of [
+        [1753, 1, 1, -53690],
+        [1899, 12, 31, -1],
+        [1900, 1, 1, 0],
+        [1900, 3, 1, 59],
+        [2000, 3, 1, 36584],
+        [9999, 12, 31, 2958463]
+      ]) {
+        for (const [value, opts] of [
+          [utcDate(year, month, day), optionsWithUTCTrue],
+          [localDate(year, month, day), optionsWithUTCFalse]
+        ] as [Date, InternalConnectionOptions][]) {
+          const buffer = serialize(TYPES.DateTime, { value }, opts).data;
+          assert.strictEqual(buffer.readInt32LE(0), expected, `${year}-${month}-${day} (useUTC: ${opts.useUTC})`);
+        }
+      }
+    });
   });
 
   describe('.writeTypeInfo', function() {
@@ -298,6 +395,20 @@ describe('DateTime', function() {
       assert.throws(() => {
         TYPES.DateTime.validate('Jan 1, 10000', undefined);
       }, TypeError, 'Out of range.');
+    });
+  });
+});
+
+describe('date and time types', function() {
+  describe('.writeValue', function() {
+    it('throws for an invalid date', function() {
+      for (const type of [TYPES.Date, TYPES.DateTime, TYPES.DateTime2, TYPES.DateTimeOffset]) {
+        for (const opts of [optionsWithUTCTrue, optionsWithUTCFalse]) {
+          assert.throws(() => {
+            serialize(type, { value: new Date(NaN), scale: 7 }, opts);
+          }, TypeError, 'Invalid date.', `${type.name} (useUTC: ${opts.useUTC})`);
+        }
+      }
     });
   });
 });
