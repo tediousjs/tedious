@@ -338,6 +338,35 @@ describe('Login7Payload', function() {
     });
 
     describe('FeatureExt positioning per MS-TDS spec', function() {
+      it('advertises FEDAUTH and UTF8_SUPPORT in a TDS 8.0 login', function() {
+        const payload = new Login7Payload({
+          tdsVersion: 0x08000000,
+          packetSize: 4096,
+          clientProgVer: 0,
+          clientPid: 1,
+          connectionId: 0,
+          clientTimeZone: 0,
+          clientLcid: 0x0409
+        });
+        payload.hostname = 'host';
+        payload.database = 'db';
+        payload.fedAuth = { type: 'ADAL', echo: true, workflow: 'default' };
+
+        const data = payload.toBuffer();
+        assert.strictEqual(data[27] & 0x10, 0x10, 'OptionFlags3.fExtension');
+        assert.strictEqual(data.readUInt16LE(58), 4, 'cbExtension');
+
+        const ibExtension = data.readUInt16LE(56);
+        const featureOffset = data.readUInt32LE(ibExtension);
+        const databaseEnd = data.readUInt16LE(68) + 2 * data.readUInt16LE(70);
+        assert.strictEqual(featureOffset, databaseEnd);
+        assert.deepEqual(data.subarray(featureOffset), Buffer.from([
+          0x02, 2, 0, 0, 0, 0x05, 0x01, // FEDAUTH: ADAL, echo, user/password workflow
+          0x0a, 1, 0, 0, 0, 0x01,       // UTF8_SUPPORT
+          0xff
+        ]));
+      });
+
       it('places ibFeatureExtLong offset pointer at the correct position', function() {
         const payload = new Login7Payload({
           tdsVersion: 0x74000004,

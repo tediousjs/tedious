@@ -261,7 +261,8 @@ class Login7Payload {
     // We'll store the FeatureExt data to append at the end after all other variable data.
     let featureExtData: Buffer | undefined;
     let extensionOffsetBuffer: Buffer | undefined;
-    if (this.tdsVersion >= versions['7_4']) {
+    // Wire version identifiers are not ordered: TDS 8.0 is 0x08000000.
+    if (this.tdsVersion === versions['7_4'] || this.tdsVersion === versions['8_0']) {
       featureExtData = this.buildFeatureExt();
       // cbExtension = 4 (size of the ibFeatureExtLong pointer, not the FeatureExt data)
       offset = fixedData.writeUInt16LE(4, offset);
