@@ -582,6 +582,10 @@ export interface ConnectionOptions {
    * When encryption is used, an object may be supplied that will be used
    * for the first argument when calling [`tls.createSecureContext`](https://nodejs.org/docs/latest/api/tls.html#tlscreatesecurecontextoptions).
    *
+   * With `encrypt: true` (the default), TLS is limited to TLS 1.2. Explicit
+   * `minVersion` or `maxVersion` values of `'TLSv1.3'` are rejected during
+   * construction; use `encrypt: 'strict'` for TLS 1.3.
+   *
    * (default: `{}`)
    */
   cryptoCredentialsDetails?: SecureContextOptions;
@@ -1790,6 +1794,14 @@ class Connection extends EventEmitter {
     }
 
     this.secureContextOptions = this.config.options.cryptoCredentialsDetails;
+    if (this.config.options.encrypt === true) {
+      for (const option of ['minVersion', 'maxVersion'] as const) {
+        if (this.secureContextOptions[option] === 'TLSv1.3') {
+          throw new TypeError(`The "config.options.cryptoCredentialsDetails.${option}" property cannot be 'TLSv1.3' with "config.options.encrypt" set to true. Legacy TDS encryption supports TLS 1.2 or earlier; use "config.options.encrypt: 'strict'" for TLS 1.3.`);
+        }
+      }
+    }
+
     if (this.secureContextOptions.secureOptions === undefined) {
       // If the caller has not specified their own `secureOptions`,
       // we set `SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS` here.
