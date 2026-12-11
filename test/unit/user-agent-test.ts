@@ -39,7 +39,7 @@ describe('User Agent V2', function() {
     ['linux', 'Linux'],
     ['darwin', 'macOS'],
     ['freebsd', 'FreeBSD'],
-    ['android', 'Android'],
+    ['android', 'Unknown'],
     ['aix', 'Unknown'],
     ['openbsd', 'Unknown']
   ]) {
@@ -56,7 +56,7 @@ describe('User Agent V2', function() {
     typeStub.returns('Lin|ux');
     releaseStub.returns('6.8\n\u00e9');
 
-    assert.strictEqual(createUserAgent(), '2|Tedious|20.0_beta__|x_64|Linux|Lin_ux 6.8__|Node.js v22_test_|0|0');
+    assert.strictEqual(createUserAgent(), '2|Tedious|20.0_beta__|x_64|Linux|Lin_ux 6.8__|Node.js v22_test|0|0');
   });
 
   it('limits each sourced field without dropping V2 fields or exceeding 256 characters', function() {
@@ -76,7 +76,7 @@ describe('User Agent V2', function() {
 
   it('uses Unknown for empty or whitespace-only environment fields', function() {
     sinon.stub(packageJson, 'version').value('');
-    sinon.stub(process, 'arch').value('  ');
+    sinon.stub(process, 'arch').value(' \t ');
     typeStub.returns('');
     releaseStub.returns('  ');
 

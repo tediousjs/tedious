@@ -7,12 +7,11 @@ const OS_TYPES: Partial<Record<NodeJS.Platform, string>> = {
   win32: 'Windows',
   linux: 'Linux',
   darwin: 'macOS',
-  freebsd: 'FreeBSD',
-  android: 'Android'
+  freebsd: 'FreeBSD'
 };
 
 function sanitize(value: string, maxLength: number): string {
-  return value.replace(/[^A-Za-z0-9 .+_-]/g, '_').trim().slice(0, maxLength) || 'Unknown';
+  return value.trim().replace(/[^A-Za-z0-9 .+_-]/g, '_').slice(0, maxLength) || 'Unknown';
 }
 
 export default function createUserAgent(registeredApplication: number = RegisteredApplication.Unknown): string {
