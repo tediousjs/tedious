@@ -75,7 +75,7 @@ class MessageIO extends EventEmitter {
 
   // Negotiate TLS encryption.
   startTls(credentialsDetails: tls.SecureContextOptions, hostname: string, trustServerCertificate: boolean) {
-    if (!credentialsDetails.maxVersion || !['TLSv1.2', 'TLSv1.1', 'TLSv1'].includes(credentialsDetails.maxVersion)) {
+    if (!credentialsDetails.maxVersion) {
       credentialsDetails.maxVersion = 'TLSv1.2';
     }
 
