@@ -36,8 +36,11 @@ const connection = new Connection({
 });
 ```
 
-`ApplicationId` includes the following Tedious IDs. IDs follow these usage criteria
-and reservations:
+The `ApplicationId` names below are specific to Tedious, not global registrations.
+Interpret the ID together with the driver name: for example, `1` means `NodeMssql`
+when the driver is `Tedious`, but means `EntityFrameworkCore` for SqlClient.
+
+The ID ranges are:
 
 - `0x0001`-`0x7FFF`: Microsoft-defined/reserved large-scale apps
 - `0x8000`-`0xBFFF`: Reserved for small-scale use
