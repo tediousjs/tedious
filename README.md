@@ -17,48 +17,53 @@ See the [changelog](https://github.com/tediousjs/tedious/releases) for version h
 
 ### User Agent
 
-For TDS 7.4 and later, logins include a User Agent V2 feature extension with the
+TDS 7.4 logins (the default, including `encrypt: 'strict'`) include a User Agent V2 feature extension with the
 Tedious version, process architecture, operating system type and version, and
 Node.js version. Application identity defaults to `0` (unknown); driver flags are `0`.
 Servers that do not support this feature can ignore it.
 
-Middleware can identify itself through `options.registeredApplication` when
+Middleware can identify itself through `options.applicationId` when
 constructing a connection. For example, a node-mssql integration can pass:
 
 ```js
-const { Connection, RegisteredApplication } = require('tedious');
+const { Connection, ApplicationId } = require('tedious');
 
 const connection = new Connection({
   server: 'localhost',
   options: {
-    registeredApplication: RegisteredApplication.NodeMssql
+    applicationId: ApplicationId.NodeMssql
   }
 });
 ```
 
-`RegisteredApplication` includes the following Tedious-defined IDs in the
-public/developer range. These are not Microsoft-assigned registrations.
+`ApplicationId` includes the following Tedious IDs. IDs follow these usage criteria
+and reservations:
+
+- `0x0001`-`0x7FFF`: Microsoft-defined/reserved large-scale apps
+- `0x8000`-`0xBFFF`: Reserved for small-scale use
+- `0xC000`-`0xFFFF`: Public/developer use
 
 | Identity | ID (hex) |
 | --- | --- |
 | `Unknown` | `0` |
-| `NodeMssql` | `C000` |
-| `TypeOrm` | `C003` |
-| `Sequelize` | `C001` |
-| `Knex` | `C002` |
-| `Prisma` | `C004` |
-| `SqlTools` | `C009` |
-| `MikroOrm` | `C005` |
-| `N8n` | `C007` |
-| `NodeRedMssqlPlus` | `C008` |
-| `LoopBack` | `C006` |
-| `Drizzle` | `C00A` |
+| `NodeMssql` | `1` |
+| `TypeOrm` | `4` |
+| `Sequelize` | `2` |
+| `Knex` | `3` |
+| `Prisma` | `5` |
+| `SqlTools` | `A` |
+| `MikroOrm` | `6` |
+| `N8n` | `8` |
+| `NodeRedMssqlPlus` | `9` |
+| `LoopBack` | `7` |
+| `Drizzle` | `B` |
 
-Custom integer IDs from `0` to `65535` are also accepted and sent as uppercase
-hexadecimal. The identity is explicit, not inferred from installed dependencies
+Other integrations can use a custom ID in the public/developer range
+(`0xC000`-`0xFFFF`). Any integer from `0` to `65535` is accepted and sent as
+uppercase hexadecimal. The identity is explicit, not inferred from installed dependencies
 or `appName`. Wrappers should use their own identity only when an upstream
 identity has not been supplied, for example
-`registeredApplication: options.registeredApplication ?? RegisteredApplication.NodeMssql`.
+`applicationId: options.applicationId ?? ApplicationId.NodeMssql`.
 It is sent when a physical connection logs in; pooled connections retain the
 identity from that login. This client-supplied telemetry must not be used for
 authentication or authorization.

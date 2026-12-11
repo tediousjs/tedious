@@ -9,7 +9,7 @@ import { ConnectionError, InputError, RequestError } from './errors';
 import { TYPES } from './data-type';
 import { ISOLATION_LEVEL } from './transaction';
 import { versions as TDS_VERSION } from './tds-versions';
-import { RegisteredApplication } from './registered-application';
+import { ApplicationId } from './application-id';
 
 const library = { name: name };
 
@@ -30,7 +30,7 @@ export {
   TYPES,
   ISOLATION_LEVEL,
   TDS_VERSION,
-  RegisteredApplication
+  ApplicationId
 };
 
 export type {

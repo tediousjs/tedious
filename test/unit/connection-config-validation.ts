@@ -1,4 +1,4 @@
-import { Connection, RegisteredApplication } from '../../src/tedious';
+import { Connection, ApplicationId } from '../../src/tedious';
 import { assert } from 'chai';
 
 function ensureConnectionIsClosed(connection: Connection, callback: () => void) {
@@ -20,34 +20,34 @@ describe('Connection configuration validation', function() {
     config.server = 'localhost';
   });
 
-  it('defaults the registered application to Unknown', function() {
+  it('defaults the application ID to Unknown', function() {
     const connection = new Connection(config);
-    assert.strictEqual(connection.config.options.registeredApplication, RegisteredApplication.Unknown);
+    assert.strictEqual(connection.config.options.applicationId, ApplicationId.Unknown);
     ensureConnectionIsClosed(connection, () => {});
   });
 
-  for (const id of [0, 1, RegisteredApplication.Sequelize, 0xC123, 0xFFFF]) {
-    it(`accepts registered application ID ${id}`, function() {
-      config.options.registeredApplication = id;
+  for (const id of [0, 1, ApplicationId.Sequelize, 0xC123, 0xFFFF]) {
+    it(`accepts application ID ${id}`, function() {
+      config.options.applicationId = id;
       const connection = new Connection(config);
-      assert.strictEqual(connection.config.options.registeredApplication, id);
+      assert.strictEqual(connection.config.options.applicationId, id);
       ensureConnectionIsClosed(connection, () => {});
     });
   }
 
   for (const id of [null, 'C000', true, {}, 1n]) {
-    it(`rejects a registered application of type ${typeof id}`, function() {
-      config.options.registeredApplication = id;
+    it(`rejects an application ID of type ${typeof id}`, function() {
+      config.options.applicationId = id;
       assert.throws(() => new Connection(config), TypeError,
-                    'The "config.options.registeredApplication" property must be of type number.');
+                    'The "config.options.applicationId" property must be of type number.');
     });
   }
 
   for (const id of [NaN, Infinity, -Infinity, -1, 0x10000, 1.5]) {
-    it(`rejects invalid registered application ID ${id}`, function() {
-      config.options.registeredApplication = id;
+    it(`rejects invalid application ID ${id}`, function() {
+      config.options.applicationId = id;
       assert.throws(() => new Connection(config), RangeError,
-                    'The "config.options.registeredApplication" property must be an integer between 0 and 65535.');
+                    'The "config.options.applicationId" property must be an integer between 0 and 65535.');
     });
   }
 

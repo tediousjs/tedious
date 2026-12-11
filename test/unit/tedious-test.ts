@@ -1,4 +1,4 @@
-import { Connection, ISOLATION_LEVEL, RegisteredApplication, TYPES } from '../../src/tedious';
+import { Connection, ISOLATION_LEVEL, ApplicationId, TYPES } from '../../src/tedious';
 import { assert } from 'chai';
 import * as sinon from 'sinon';
 import MessageIO from '../../src/message-io';
@@ -40,7 +40,7 @@ describe('Tedious', function() {
     assert.ok(Connection);
   });
 
-  it('keeps the registered application independent of appName', function() {
+  it('keeps the application ID independent of appName', function() {
     const connection = new Connection({
       server: 'localhost',
       options: { appName: 'Sequelize' }
@@ -53,20 +53,20 @@ describe('Tedious', function() {
   it('sends each connection identity during login without leaking it to other connections', function() {
     const config = {
       server: 'localhost',
-      options: { appName: 'my-service', registeredApplication: RegisteredApplication.Sequelize }
+      options: { appName: 'my-service', applicationId: ApplicationId.Sequelize }
     };
     const connection = new Connection(config);
     const customConnection = new Connection({
       server: 'localhost',
-      options: { registeredApplication: 0xCAFE }
+      options: { applicationId: 0xCAFE }
     });
 
-    assert.strictEqual(login(connection).userAgent.split('|')[7], 'C001');
+    assert.strictEqual(login(connection).userAgent.split('|')[7], '2');
     assert.strictEqual(login(customConnection).userAgent.split('|')[7], 'CAFE');
     const repeatedLogin = login(connection);
-    assert.strictEqual(repeatedLogin.userAgent.split('|')[7], 'C001');
+    assert.strictEqual(repeatedLogin.userAgent.split('|')[7], '2');
     assert.strictEqual(repeatedLogin.appName, 'my-service');
-    assert.strictEqual(config.options.registeredApplication, RegisteredApplication.Sequelize);
+    assert.strictEqual(config.options.applicationId, ApplicationId.Sequelize);
   });
 
   it('should not modify the passed config object', function() {

@@ -30,7 +30,7 @@ describe('Login7Payload', function() {
       assert.strictEqual(payload.toString('--'),
                          '--Login7 - TDS:0x74000004, PacketSize:0x00001000, ClientProgVer:0x07000000, ClientPID:0x00003039, ConnectionID:0xDEADBEEF\n' +
                          '--         Flags1:0xB0, Flags2:0x00, TypeFlags:0x00, Flags3:0x18, ClientTimezone:-60, ClientLCID:0x00000409\n' +
-                         "--         Hostname:'host', Username:'user', Password:'********', AppName:'app', ServerName:'srv', LibraryName:'Tedious'\n" +
+                         "--         Hostname:'host', Username:'user', Password:'********', AppName:'app', ApplicationId:0x0000, ServerName:'srv', LibraryName:'Tedious'\n" +
                          "--         Language:'lang', Database:'db', SSPI:'undefined', AttachDbFile:'file.mdf', ChangePassword:'********'");
     });
 
@@ -48,13 +48,13 @@ describe('Login7Payload', function() {
       assert.strictEqual(payload.toString(),
                          'Login7 - TDS:0x72090002, PacketSize:0x00000400, ClientProgVer:0x00000000, ClientPID:0x00000001, ConnectionID:0x00000000\n' +
                          '         Flags1:0xB0, Flags2:0x00, TypeFlags:0x00, Flags3:0x18, ClientTimezone:120, ClientLCID:0x00000809\n' +
-                         "         Hostname:'undefined', Username:'undefined', Password:'undefined', AppName:'undefined', ServerName:'undefined', LibraryName:'undefined'\n" +
+                         "         Hostname:'undefined', Username:'undefined', Password:'undefined', AppName:'undefined', ApplicationId:0x0000, ServerName:'undefined', LibraryName:'undefined'\n" +
                          "         Language:'undefined', Database:'undefined', SSPI:'undefined', AttachDbFile:'undefined', ChangePassword:'undefined'");
     });
   });
 
   describe('#toBuffer', function() {
-    for (const tdsVersion of ['7_4', '8_0'] as const) {
+    for (const tdsVersion of ['7_4'] as const) {
       const authenticationMethods: { name: string, fedAuth?: Login7Payload['fedAuth'], sspi?: Buffer }[] = [
         { name: 'SQL authentication' },
         { name: 'NTLM', sspi: Buffer.from('NTLMSSP\0') },
