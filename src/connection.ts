@@ -1949,7 +1949,14 @@ class Connection extends EventEmitter {
   on(event: 'resetConnection', listener: () => void): this
 
   /**
-   * A secure connection has been established.
+   * A secure (TLS) connection has been established with the server.
+   *
+   * With `encrypt: true`, this is emitted once TLS has been negotiated
+   * as part of the PRELOGIN exchange. With `encrypt: 'strict'` (TDS 8.0),
+   * this is emitted once the TLS handshake completes, before PRELOGIN is sent.
+   *
+   * The event is emitted for each TLS connection made, including
+   * reconnections caused by routing or transient failure retries.
    */
   on(event: 'secure', listener: (cleartext: import('tls').TLSSocket) => void): this
 
@@ -2325,6 +2332,9 @@ class Connection extends EventEmitter {
 
         throw err;
       }
+
+      MessageIO.logTlsNegotiated(this.debug, socket as tls.TLSSocket);
+      this.emit('secure', socket as tls.TLSSocket);
     }
 
     return socket;
