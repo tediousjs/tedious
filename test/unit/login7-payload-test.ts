@@ -1,5 +1,7 @@
 import { assert } from 'chai';
 import Login7Payload from '../../src/login7-payload';
+import createUserAgent from '../../src/user-agent';
+import { versions } from '../../src/tds-versions';
 
 describe('Login7Payload', function() {
   describe('#toString', function() {
@@ -28,7 +30,7 @@ describe('Login7Payload', function() {
       assert.strictEqual(payload.toString('--'),
                          '--Login7 - TDS:0x74000004, PacketSize:0x00001000, ClientProgVer:0x07000000, ClientPID:0x00003039, ConnectionID:0xDEADBEEF\n' +
                          '--         Flags1:0xB0, Flags2:0x00, TypeFlags:0x00, Flags3:0x18, ClientTimezone:-60, ClientLCID:0x00000409\n' +
-                         "--         Hostname:'host', Username:'user', Password:'********', AppName:'app', ServerName:'srv', LibraryName:'Tedious'\n" +
+                         "--         Hostname:'host', Username:'user', Password:'********', AppName:'app', ApplicationId:0x0000, ServerName:'srv', LibraryName:'Tedious'\n" +
                          "--         Language:'lang', Database:'db', SSPI:'undefined', AttachDbFile:'file.mdf', ChangePassword:'********'");
     });
 
@@ -46,12 +48,65 @@ describe('Login7Payload', function() {
       assert.strictEqual(payload.toString(),
                          'Login7 - TDS:0x72090002, PacketSize:0x00000400, ClientProgVer:0x00000000, ClientPID:0x00000001, ConnectionID:0x00000000\n' +
                          '         Flags1:0xB0, Flags2:0x00, TypeFlags:0x00, Flags3:0x18, ClientTimezone:120, ClientLCID:0x00000809\n' +
-                         "         Hostname:'undefined', Username:'undefined', Password:'undefined', AppName:'undefined', ServerName:'undefined', LibraryName:'undefined'\n" +
+                         "         Hostname:'undefined', Username:'undefined', Password:'undefined', AppName:'undefined', ApplicationId:0x0000, ServerName:'undefined', LibraryName:'undefined'\n" +
                          "         Language:'undefined', Database:'undefined', SSPI:'undefined', AttachDbFile:'undefined', ChangePassword:'undefined'");
     });
   });
 
   describe('#toBuffer', function() {
+    for (const tdsVersion of ['7_4'] as const) {
+      const authenticationMethods: { name: string, fedAuth?: Login7Payload['fedAuth'], sspi?: Buffer }[] = [
+        { name: 'SQL authentication' },
+        { name: 'NTLM', sspi: Buffer.from('NTLMSSP\0') },
+        { name: 'ADAL', fedAuth: { type: 'ADAL', echo: true, workflow: 'default' } },
+        { name: 'access token', fedAuth: { type: 'SECURITYTOKEN', echo: true, fedAuthToken: 'token' } }
+      ];
+
+      for (const { name, fedAuth, sspi } of authenticationMethods) {
+        it(`sends USERAGENT first with UCS-2 byte length for TDS ${tdsVersion} and ${name}`, function() {
+          const payload = new Login7Payload({
+            tdsVersion: versions[tdsVersion],
+            packetSize: 4096,
+            clientProgVer: 0,
+            clientPid: 12345,
+            connectionId: 0,
+            clientTimeZone: 0,
+            clientLcid: 0x0409
+          });
+          payload.fedAuth = fedAuth;
+          payload.sspi = sspi;
+          payload.database = 'master';
+
+          const data = payload.toBuffer();
+          const featureOffset = data.readUInt32LE(data.readUInt16LE(56));
+          assert.strictEqual(data.readUInt32LE(0), data.length);
+          assert.strictEqual(data[featureOffset], 0x10);
+          const userAgentLength = data.readUInt32LE(featureOffset + 1);
+          const userAgent = data.subarray(featureOffset + 5, featureOffset + 5 + userAgentLength);
+          assert.strictEqual(userAgentLength, createUserAgent().length * 2);
+          assert.deepEqual(userAgent, Buffer.from(createUserAgent(), 'ucs2'));
+          assert.strictEqual(data[featureOffset + 5 + userAgentLength], fedAuth ? 0x02 : 0x0A);
+          assert.deepEqual(data.subarray(-7), Buffer.from([0x0A, 1, 0, 0, 0, 1, 0xFF]));
+        });
+      }
+    }
+
+    for (const tdsVersion of ['7_1', '7_2', '7_3_A', '7_3_B'] as const) {
+      it(`omits feature extensions for TDS ${tdsVersion}`, function() {
+        const payload = new Login7Payload({
+          tdsVersion: versions[tdsVersion],
+          packetSize: 4096,
+          clientProgVer: 0,
+          clientPid: 12345,
+          connectionId: 0,
+          clientTimeZone: 0,
+          clientLcid: 0x0409
+        });
+        const data = payload.toBuffer();
+        assert.strictEqual(data.readUInt16LE(58), 0);
+        assert.lengthOf(data, 94);
+      });
+    }
 
     describe('for a login payload with a password', function() {
       it('generates the expected data', function() {
@@ -224,6 +279,7 @@ describe('Login7Payload', function() {
           2 + 2 + (2 * payload.changePassword.length) +
           4 + // cbSSPILong
           4 + // Extension offset
+          5 + Buffer.byteLength(createUserAgent(), 'ucs2') + // USERAGENT feature
           1 + (1 + 4 + 1) + (1 + 4 + 1) + 1; // Feature ext - v7.4 includes UTF8_SUPPORT unlike prior versions
 
         assert.lengthOf(data, expectedLength);
@@ -277,6 +333,7 @@ describe('Login7Payload', function() {
           2 + 2 + (2 * payload.changePassword.length) +
           4 + // cbSSPILong
           4 + // Extension offset
+          5 + Buffer.byteLength(createUserAgent(), 'ucs2') + // USERAGENT feature
           (1 + 4 + 1 + 4 + (token.length * 2)) + // SECURITYTOKEN feature
           (1 + 4 + 1) + // UTF8_SUPPORT feature
           1; // Terminator
@@ -331,6 +388,7 @@ describe('Login7Payload', function() {
           2 + 2 + (2 * payload.changePassword.length) +
           4 + // cbSSPILong
           4 + // Extension offset
+          5 + Buffer.byteLength(createUserAgent(), 'ucs2') + // USERAGENT feature
           1 + (1 + 4 + 1) + (1 + 4 + 1) + 1; // Feature ext - v7.4 includes UTF8_SUPPORT unlike prior versions
 
         assert.lengthOf(data, expectedLength);
@@ -380,9 +438,8 @@ describe('Login7Payload', function() {
         assert.isBelow(ibFeatureExtLong, data.length, 'ibFeatureExtLong should point within the packet');
 
         // Verify FeatureExt data starts at the position pointed to by ibFeatureExtLong
-        // First feature should be FEDAUTH (0x02) or UTF8_SUPPORT (0x0A)
         const firstFeatureId = data.readUInt8(ibFeatureExtLong);
-        assert.oneOf(firstFeatureId, [0x02, 0x0A], 'First feature should be FEDAUTH (0x02) or UTF8_SUPPORT (0x0A)');
+        assert.strictEqual(firstFeatureId, 0x10, 'USERAGENT must be the first feature');
 
         // Find all variable data fields to verify FeatureExt is at the END
         // Fixed header layout (after ClientLCID at offset 32-35):
@@ -498,7 +555,7 @@ describe('Login7Payload', function() {
 
         // Verify first feature is valid
         const firstFeatureId = data.readUInt8(ibFeatureExtLong);
-        assert.oneOf(firstFeatureId, [0x02, 0x0A], 'First feature should be FEDAUTH (0x02) or UTF8_SUPPORT (0x0A)');
+        assert.strictEqual(firstFeatureId, 0x10, 'USERAGENT must be the first feature');
       });
     });
   });

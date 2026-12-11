@@ -15,6 +15,62 @@ See the [changelog](https://github.com/tediousjs/tedious/releases) for version h
 - TDS 7.2 (SQL Server 2005)
 - TDS 7.1 (SQL Server 2000) - *deprecated, support will be removed in a future version*
 
+### User Agent
+
+TDS 7.4 logins (the default, including `encrypt: 'strict'`) include a User Agent V2 feature extension with the
+Tedious version, process architecture, operating system type and version, and
+Node.js version. Application identity defaults to `0` (unknown); driver flags are `0`.
+Servers that do not support this feature can ignore it.
+
+Middleware can identify itself through `options.applicationId` when
+constructing a connection. For example, a node-mssql integration can pass:
+
+```js
+const { Connection, ApplicationId } = require('tedious');
+
+const connection = new Connection({
+  server: 'localhost',
+  options: {
+    applicationId: ApplicationId.NodeMssql
+  }
+});
+```
+
+The `ApplicationId` names below are specific to Tedious, not global registrations.
+Interpret the ID together with the driver name: for example, `1` means `NodeMssql`
+when the driver is `Tedious`, but means `EntityFrameworkCore` for SqlClient.
+
+The ID ranges are:
+
+- `0x0001`-`0x7FFF`: Microsoft-defined/reserved large-scale apps
+- `0x8000`-`0xBFFF`: Reserved for small-scale use
+- `0xC000`-`0xFFFF`: Public/developer use
+
+| Identity | ID (hex) |
+| --- | --- |
+| `Unknown` | `0` |
+| `NodeMssql` | `1` |
+| `TypeOrm` | `4` |
+| `Sequelize` | `2` |
+| `Knex` | `3` |
+| `Prisma` | `5` |
+| `SqlTools` | `A` |
+| `MikroOrm` | `6` |
+| `N8n` | `8` |
+| `NodeRedMssqlPlus` | `9` |
+| `LoopBack` | `7` |
+| `Drizzle` | `B` |
+
+Other integrations can use a custom ID in the public/developer range
+(`0xC000`-`0xFFFF`). Any integer from `0` to `65535` is accepted and sent as
+uppercase hexadecimal. The identity is explicit, not inferred from installed dependencies
+or `appName`. Wrappers should use their own identity only when an upstream
+identity has not been supplied, for example
+`applicationId: options.applicationId ?? ApplicationId.NodeMssql`.
+It is sent when a physical connection logs in; pooled connections retain the
+identity from that login. This client-supplied telemetry must not be used for
+authentication or authorization.
+
 ## Installation
 
 Tedious requires [Node.js 22 or later](https://nodejs.org/). Install the package with:

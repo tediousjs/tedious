@@ -1,5 +1,7 @@
 import { formatHex } from './format-hex';
 import { versions } from './tds-versions';
+import createUserAgent from './user-agent';
+import { ApplicationId } from './application-id';
 
 const FLAGS_1 = {
   ENDIAN_LITTLE: 0x00,
@@ -93,6 +95,7 @@ class Login7Payload {
   declare password: string | undefined;
   declare serverName: string | undefined;
   declare appName: string | undefined;
+  declare applicationId: number;
   declare hostname: string | undefined;
   declare libraryName: string | undefined;
   declare language: string | undefined;
@@ -122,6 +125,7 @@ class Login7Payload {
     this.password = undefined;
     this.serverName = undefined;
     this.appName = undefined;
+    this.applicationId = ApplicationId.Unknown;
     this.hostname = undefined;
     this.libraryName = undefined;
     this.language = undefined;
@@ -404,7 +408,12 @@ class Login7Payload {
   }
 
   buildFeatureExt() {
-    const buffers = [];
+    // USERAGENT must be the first feature extension.
+    const userAgent = Buffer.from(createUserAgent(this.applicationId), 'ucs2');
+    const userAgentHeader = Buffer.alloc(5);
+    userAgentHeader.writeUInt8(0x10, 0);
+    userAgentHeader.writeUInt32LE(userAgent.length, 1);
+    const buffers = [userAgentHeader, userAgent];
 
     const fedAuth = this.fedAuth;
     if (fedAuth) {
@@ -491,7 +500,7 @@ class Login7Payload {
       '\n' + indent + '         ' +
       `Flags1:0x${formatHex(this.buildOptionFlags1(), 2)}, Flags2:0x${formatHex(this.buildOptionFlags2(), 2)}, TypeFlags:0x${formatHex(this.buildTypeFlags(), 2)}, Flags3:0x${formatHex(this.buildOptionFlags3(), 2)}, ClientTimezone:${this.clientTimeZone}, ClientLCID:0x${formatHex(this.clientLcid, 8)}` +
       '\n' + indent + '         ' +
-      `Hostname:'${this.hostname}', Username:'${this.userName}', Password:'${redact(this.password)}', AppName:'${this.appName}', ServerName:'${this.serverName}', LibraryName:'${this.libraryName}'` +
+      `Hostname:'${this.hostname}', Username:'${this.userName}', Password:'${redact(this.password)}', AppName:'${this.appName}', ApplicationId:0x${formatHex(this.applicationId, 4)}, ServerName:'${this.serverName}', LibraryName:'${this.libraryName}'` +
       '\n' + indent + '         ' +
       `Language:'${this.language}', Database:'${this.database}', SSPI:'${this.sspi}', AttachDbFile:'${this.attachDbFile}', ChangePassword:'${redact(this.changePassword)}'`;
   }

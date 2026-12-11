@@ -1,4 +1,4 @@
-import { Connection } from '../../src/tedious';
+import { Connection, ApplicationId } from '../../src/tedious';
 import { assert } from 'chai';
 
 function ensureConnectionIsClosed(connection: Connection, callback: () => void) {
@@ -19,6 +19,37 @@ describe('Connection configuration validation', function() {
     config.options = { encrypt: false };
     config.server = 'localhost';
   });
+
+  it('defaults the application ID to Unknown', function() {
+    const connection = new Connection(config);
+    assert.strictEqual(connection.config.options.applicationId, ApplicationId.Unknown);
+    ensureConnectionIsClosed(connection, () => {});
+  });
+
+  for (const id of [0, 1, ApplicationId.Sequelize, 0xC123, 0xFFFF]) {
+    it(`accepts application ID ${id}`, function() {
+      config.options.applicationId = id;
+      const connection = new Connection(config);
+      assert.strictEqual(connection.config.options.applicationId, id);
+      ensureConnectionIsClosed(connection, () => {});
+    });
+  }
+
+  for (const id of [null, 'C000', true, {}, 1n]) {
+    it(`rejects an application ID of type ${typeof id}`, function() {
+      config.options.applicationId = id;
+      assert.throws(() => new Connection(config), TypeError,
+                    'The "config.options.applicationId" property must be of type number.');
+    });
+  }
+
+  for (const id of [NaN, Infinity, -Infinity, -1, 0x10000, 1.5]) {
+    it(`rejects invalid application ID ${id}`, function() {
+      config.options.applicationId = id;
+      assert.throws(() => new Connection(config), RangeError,
+                    'The "config.options.applicationId" property must be an integer between 0 and 65535.');
+    });
+  }
 
   it('default transient retry interval', function() {
     const connection = new Connection(config);

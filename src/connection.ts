@@ -36,6 +36,7 @@ import { Transaction, ISOLATION_LEVEL, assertValidIsolationLevel } from './trans
 import { ConnectionError, RequestError } from './errors';
 import { connectInParallel, connectInSequence } from './connector';
 import { name as libraryName } from './library';
+import { ApplicationId } from './application-id';
 import { versions } from './tds-versions';
 import Message from './message';
 import { type Metadata } from './metadata-parser';
@@ -352,6 +353,7 @@ interface InternalConnectionConfig {
 export interface InternalConnectionOptions {
   abortTransactionOnError: boolean;
   appName: undefined | string;
+  applicationId: number;
   camelCaseColumns: boolean;
   cancelTimeout: number;
   columnEncryptionKeyCacheTTL: number;
@@ -518,6 +520,17 @@ export interface ConnectionOptions {
    * (default: `Tedious`)
    */
   appName?: string | undefined;
+
+  /**
+   * Middleware identity reported in User Agent V2 during TDS 7.4 login.
+   * Use a {@link ApplicationId} value, or a custom ID in the public/developer
+   * range (0xC000-0xFFFF). Any integer from 0 to 65535 is accepted.
+   * This is independent of `appName` and is not an authenticated identity.
+   * Wrappers should preserve an explicitly supplied upstream identity.
+   *
+   * (default: `ApplicationId.Unknown`, or `0`)
+   */
+  applicationId?: number;
 
   /**
    * A boolean, controlling whether the column names returned will have the first letter converted to lower case
@@ -1312,6 +1325,7 @@ class Connection extends EventEmitter {
       options: {
         abortTransactionOnError: false,
         appName: undefined,
+        applicationId: ApplicationId.Unknown,
         camelCaseColumns: false,
         cancelTimeout: DEFAULT_CANCEL_TIMEOUT,
         columnEncryptionKeyCacheTTL: 2 * 60 * 60 * 1000,  // Units: milliseconds
@@ -1388,6 +1402,18 @@ class Connection extends EventEmitter {
         }
 
         this.config.options.appName = config.options.appName;
+      }
+
+      if (config.options.applicationId !== undefined) {
+        if (typeof config.options.applicationId !== 'number') {
+          throw new TypeError('The "config.options.applicationId" property must be of type number.');
+        }
+
+        if (!Number.isInteger(config.options.applicationId) || config.options.applicationId < 0 || config.options.applicationId > 0xFFFF) {
+          throw new RangeError('The "config.options.applicationId" property must be an integer between 0 and 65535.');
+        }
+
+        this.config.options.applicationId = config.options.applicationId;
       }
 
       if (config.options.camelCaseColumns !== undefined) {
@@ -2619,6 +2645,7 @@ class Connection extends EventEmitter {
       `${this.routingData.server}${this.routingData.instance ? '\\' + this.routingData.instance : ''}` :
       this.config.server;
     payload.appName = this.config.options.appName || 'Tedious';
+    payload.applicationId = this.config.options.applicationId;
     payload.libraryName = libraryName;
     payload.language = this.config.options.language;
     payload.database = this.config.options.database;
