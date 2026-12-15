@@ -712,6 +712,37 @@ describe('BulkLoad', function() {
     assert.strictEqual(request.canceled, false);
   });
 
+  describe('generated SQL', function() {
+    function buildBulkLoad(table: string) {
+      const bulkLoad = new BulkLoad(table, undefined, connectionOptions, {}, () => {});
+      bulkLoad.addColumn('id', TYPES.Int, { nullable: false });
+      bulkLoad.addColumn('a]b', TYPES.Int, { nullable: true });
+      bulkLoad.addColumn('x], [y', TYPES.Int, { nullable: true });
+      return bulkLoad;
+    }
+
+    it('quotes column names and escapes `]` in them in the bulk insert statement', function() {
+      assert.strictEqual(
+        buildBulkLoad('dbo.MyTable').getBulkInsertSql(),
+        'insert bulk dbo.MyTable([id] int, [a]]b] int, [x]], [y] int)'
+      );
+    });
+
+    it('quotes column names and escapes `]` in them in the table creation statement', function() {
+      assert.strictEqual(
+        buildBulkLoad('#tmp').getTableCreationSql(),
+        'CREATE TABLE #tmp(\n[id] int NOT NULL,\n[a]]b] int NULL,\n[x]], [y] int NULL\n)'
+      );
+    });
+
+    it('uses the table name as-is', function() {
+      assert.strictEqual(
+        buildBulkLoad('[my schema].[my]]table]').getBulkInsertSql(),
+        'insert bulk [my schema].[my]]table]([id] int, [a]]b] int, [x]], [y] int)'
+      );
+    });
+  });
+
   describe('#addColumn', function() {
     it('resolves the length for types with ids outside the legacy variable-length id bit pattern', function() {
       // Like the type ids introduced in TDS 7.2 and later (e.g. VECTORTYPE
@@ -732,6 +763,23 @@ describe('BulkLoad', function() {
       assert.strictEqual(bulkLoad.columns[0].length, 42);
       assert.strictEqual(bulkLoad.columns[1].length, 7);
       assert.strictEqual(bulkLoad.columns[2].length, TYPES.VarBinary.maximumLength);
+    });
+
+    it('validates the length and base type of vector columns', function() {
+      const bulkLoad = new BulkLoad('tablename', undefined, connectionOptions, { }, () => {});
+      bulkLoad.addColumn('v', TYPES.Vector, { nullable: true, length: 3, baseType: 'float16' });
+      assert.strictEqual(bulkLoad.columns[0].length, 3);
+      assert.strictEqual(bulkLoad.columns[0].baseType, 'float16');
+
+      for (const length of [undefined, 0, 1.5, 1999]) {
+        assert.throws(() => {
+          bulkLoad.addColumn('invalid', TYPES.Vector, length === undefined ? { nullable: true } : { nullable: true, length });
+        }, TypeError, length === undefined ? 'must be specified with the `length` option' : '`length` must be an integer between 1 and 1998');
+      }
+      assert.throws(() => {
+        bulkLoad.addColumn('invalid', TYPES.Vector, { nullable: true, length: 3, baseType: 'float64' as 'float16' });
+      }, TypeError, 'Invalid vector base type');
+      assert.lengthOf(bulkLoad.columns, 1);
     });
   });
 

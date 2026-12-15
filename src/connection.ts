@@ -27,6 +27,7 @@ import PreloginPayload from './prelogin-payload';
 import Login7Payload from './login7-payload';
 import NTLMResponsePayload from './ntlm-payload';
 import Request from './request';
+import { abortError, type ExecutionOptions } from './execution-options';
 import RpcRequestPayload from './rpcrequest-payload';
 import SqlBatchPayload from './sqlbatch-payload';
 import MessageIO from './message-io';
@@ -41,14 +42,15 @@ import { type Metadata } from './metadata-parser';
 import { createNTLMRequest } from './ntlm';
 import { ColumnEncryptionAzureKeyVaultProvider } from './always-encrypted/keystore-provider-azure-key-vault';
 
-import { type Parameter, type ResolvedParameter, TYPES, resolveParameter } from './data-type';
+import { type Parameter, type ResolvedParameter, type DataType, TYPES, resolveParameter } from './data-type';
+import { VECTOR_SUPPORT_VERSION, float16ArraySupported, requiredVectorSupportVersion, type VectorBaseType } from './data-types/vector';
 import { BulkLoadPayload, type Row as BulkLoadRow } from './bulk-load-payload';
 import { Collation } from './collation';
 import Procedures from './special-stored-procedure';
 
 import { version } from '../package.json';
 import { URL } from 'url';
-import { AttentionTokenHandler, InitialSqlTokenHandler, Login7TokenHandler, RequestTokenHandler, TokenHandler } from './token/handler';
+import { AttentionTokenHandler, azureActiveDirectoryPasswordDeprecationWarning, InitialSqlTokenHandler, Login7TokenHandler, RequestTokenHandler, TokenHandler } from './token/handler';
 
 type BeginTransactionCallback =
   /**
@@ -197,6 +199,53 @@ const DEFAULT_LANGUAGE = 'us_english';
  */
 const DEFAULT_DATEFORMAT = 'mdy';
 
+/**
+ * The values of the `vectorTypeSupport` connection option, see {@link ConnectionOptions.vectorTypeSupport}.
+ */
+export type VectorTypeSupport = 'off' | 'v1' | 'v2';
+
+/**
+ * The VECTORSUPPORT version requested at login for each `vectorTypeSupport`
+ * value.
+ *
+ * @private
+ */
+const VECTOR_TYPE_SUPPORT_VERSIONS: { [key in VectorTypeSupport]: number } = {
+  off: 0,
+  v1: VECTOR_SUPPORT_VERSION.V1,
+  v2: VECTOR_SUPPORT_VERSION.V2
+};
+
+/**
+ * A data type as used by a parameter or column, with the base type that
+ * applies to `TYPES.Vector`.
+ *
+ * @private
+ */
+interface VectorTypeUse {
+  type: DataType;
+  baseType?: VectorBaseType | undefined;
+}
+
+/**
+ * The types of RPC parameters, including the column types of table-valued
+ * parameters.
+ *
+ * @private
+ */
+function * parameterTypes(parameters: ResolvedParameter[]): Generator<VectorTypeUse> {
+  for (const parameter of parameters) {
+    yield { type: parameter.type, baseType: parameter.data.baseType };
+
+    if (parameter.type === TYPES.TVP) {
+      const table = parameter.data.value as { columns: VectorTypeUse[] } | null;
+      if (table) {
+        yield * table.columns;
+      }
+    }
+  }
+}
+
 interface AzureActiveDirectoryMsiAppServiceAuthentication {
   type: 'azure-active-directory-msi-app-service';
   options: {
@@ -248,7 +297,11 @@ interface AzureActiveDirectoryAccessTokenAuthentication {
   };
 }
 
+/**
+ * @deprecated Use `token-credential` authentication with a suitable credential instead.
+ */
 interface AzureActiveDirectoryPasswordAuthentication {
+  /** @deprecated Use `token-credential` authentication with a suitable credential instead. */
   type: 'azure-active-directory-password';
   options: {
     /**
@@ -403,6 +456,7 @@ export interface InternalConnectionOptions {
   trustServerCertificate: boolean;
   useColumnNames: boolean;
   useUTC: boolean;
+  vectorTypeSupport: VectorTypeSupport;
   workstationId: undefined | string;
   lowerCaseGuids: boolean;
   decimalAsString: boolean;
@@ -482,7 +536,7 @@ interface DebugOptions {
 interface AuthenticationOptions {
   /**
    * Type of the authentication method, valid types are `default`, `ntlm`,
-   * `azure-active-directory-password`, `azure-active-directory-access-token`,
+   * `azure-active-directory-password` (deprecated), `azure-active-directory-access-token`,
    * `azure-active-directory-msi-vm`, `azure-active-directory-msi-app-service`,
    * `azure-active-directory-default`
    * or `azure-active-directory-service-principal-secret`
@@ -494,7 +548,7 @@ interface AuthenticationOptions {
    * * `default`: {@link DefaultAuthentication.options}
    * * `ntlm` :{@link NtlmAuthentication}
    * * `token-credential`: {@link TokenCredentialAuthentication.options}
-   * * `azure-active-directory-password` : {@link AzureActiveDirectoryPasswordAuthentication.options}
+   * * `azure-active-directory-password` (deprecated): {@link AzureActiveDirectoryPasswordAuthentication.options}
    * * `azure-active-directory-access-token` : {@link AzureActiveDirectoryAccessTokenAuthentication.options}
    * * `azure-active-directory-msi-vm` : {@link AzureActiveDirectoryMsiVmAuthentication.options}
    * * `azure-active-directory-msi-app-service` : {@link AzureActiveDirectoryMsiAppServiceAuthentication.options}
@@ -876,6 +930,26 @@ export interface ConnectionOptions {
   useUTC?: boolean;
 
   /**
+   * Determines whether, and up to which version, native support for the `vector` data type is negotiated with the
+   * server at login (requires TDS 7.4).
+   *
+   * * `'off'`: vector support is not requested. The server sends `vector` values as JSON array text in
+   *   `varchar(max)`, and `TYPES.Vector` parameters, bulk load columns and TVP columns are rejected. Vectors can
+   *   still be sent manually as JSON array text with `TYPES.NVarChar`, wrapped in `CAST(@v AS vector(n))` where a
+   *   vector function such as `VECTOR_DISTANCE` needs a `vector` argument.
+   * * `'v1'`: `vector` values with `float32` elements are exchanged in the native binary format.
+   * * `'v2'`: `vector` values with `float32` or `float16` elements are exchanged in the native binary format.
+   *   `float16` parameters, bulk load columns and TVP columns require it, along with `Float16Array`
+   *   (Node.js 24 or later). On Node.js versions without `Float16Array`, version 1 is requested instead.
+   *
+   * The server acknowledges the highest version both sides support. Servers without the `vector` data type ignore
+   * the request.
+   *
+   * (default: `'off'`)
+   */
+  vectorTypeSupport?: VectorTypeSupport;
+
+  /**
    * The workstation ID (WSID) of the client, default os.hostname().
    * Used for identifying a specific client in profiling, logging or
    * tracing client activity in SQLServer.
@@ -1075,14 +1149,47 @@ class Connection extends EventEmitter {
   declare attentionSent: boolean;
 
   /**
+   * Aborted to cancel the execution of the current request, with the error
+   * that the request completes with as the reason. Whatever cancels the
+   * execution - `cancel()`, the request timeout or the abort signal of the
+   * execution - aborts it, and the first one to do so determines the error.
+   *
+   * `makeRequest` creates a new controller for every execution, which is
+   * released once the execution completed.
+   *
    * @private
    */
-  declare _cancelAfterRequestSent: () => void;
+  declare requestController: undefined | AbortController;
+
+  /**
+   * Removes the listeners that abort {@link requestController}: the ones on
+   * the request's `cancel` event and on the execution's abort signal.
+   *
+   * @private
+   */
+  declare removeRequestCancelListeners: undefined | (() => void);
 
   /**
    * @private
    */
   declare databaseCollation: Collation | undefined;
+
+  /**
+   * The VECTORSUPPORT version acknowledged by the server at login, or `0` if
+   * vector support was not negotiated. See `vectorTypeSupport`.
+   *
+   * @private
+   */
+  declare vectorSupportVersion: number;
+
+  /**
+   * The VECTORSUPPORT version sent in the last LOGIN7 packet, or `0` if
+   * vector support was not requested. The server's acknowledgement is
+   * checked against it.
+   *
+   * @private
+   */
+  declare loginVectorSupportVersion: number;
 
   /**
    * @private
@@ -1361,6 +1468,7 @@ class Connection extends EventEmitter {
         trustServerCertificate: false,
         useColumnNames: false,
         useUTC: true,
+        vectorTypeSupport: 'off',
         workstationId: undefined,
         lowerCaseGuids: false,
         decimalAsString: false
@@ -1793,6 +1901,14 @@ class Connection extends EventEmitter {
 
         this.config.options.decimalAsString = config.options.decimalAsString;
       }
+
+      if (config.options.vectorTypeSupport !== undefined) {
+        if (!Object.hasOwn(VECTOR_TYPE_SUPPORT_VERSIONS, config.options.vectorTypeSupport)) {
+          throw new TypeError('The "config.options.vectorTypeSupport" property must be one of \'off\', \'v1\' or \'v2\'.');
+        }
+
+        this.config.options.vectorTypeSupport = config.options.vectorTypeSupport;
+      }
     }
 
     this.secureContextOptions = this.config.options.cryptoCredentialsDetails;
@@ -1829,12 +1945,10 @@ class Connection extends EventEmitter {
     this.state = this.STATE.INITIALIZED;
 
     this.attentionSent = false;
-
-    this._cancelAfterRequestSent = () => {
-      this.messageIo.sendMessage(TYPE.ATTENTION);
-      this.attentionSent = true;
-      this.createCancelTimer();
-    };
+    this.requestController = undefined;
+    this.removeRequestCancelListeners = undefined;
+    this.vectorSupportVersion = 0;
+    this.loginVectorSupportVersion = 0;
 
     this._onSocketClose = () => {
       this.socketClose();
@@ -2203,7 +2317,7 @@ class Connection extends EventEmitter {
    */
   cleanupConnection() {
     if (!this.closed) {
-      this.clearRequestTimer();
+      this.releaseRequestController();
       this.clearCancelTimer();
       this.closeConnection();
 
@@ -2391,10 +2505,52 @@ class Connection extends EventEmitter {
   requestTimeout() {
     this.requestTimer = undefined;
     const request = this.request!;
-    request.cancel();
+
     const timeout = (request.timeout !== undefined) ? request.timeout : this.config.options.requestTimeout;
     const message = 'Timeout: Request failed to complete in ' + timeout + 'ms';
-    request.error = new RequestError(message, 'ETIMEOUT');
+
+    // A request that was canceled already, e.g. via `cancel()` or an abort
+    // signal, keeps the error of that cancellation.
+    this.abortRequest(new RequestError(message, 'ETIMEOUT'));
+  }
+
+  /**
+   * Cancel the execution of the current request, which then completes with
+   * the given error - unless it was canceled already, in which case it keeps
+   * the error of that cancellation.
+   *
+   * @private
+   */
+  abortRequest(error: Error, markRequestCanceled = true) {
+    const controller = this.requestController;
+    if (controller === undefined || controller.signal.aborted) {
+      return;
+    }
+
+    controller.abort(error);
+
+    // Mark the request as canceled, as `cancel()` does, if it was canceled
+    // otherwise, e.g. by its request timeout. This makes its token handlers
+    // discard the rest of the response.
+    if (markRequestCanceled) {
+      this.request?.cancel();
+    }
+  }
+
+  /**
+   * Stop canceling the execution of the current request, once it completed:
+   * clear its request timer, and remove the listeners on its `cancel` event
+   * and on its abort signal. Nothing can abort the released controller after
+   * that, so the listeners on its signal are left to be garbage collected
+   * with it.
+   *
+   * @private
+   */
+  releaseRequestController() {
+    this.clearRequestTimer();
+    this.removeRequestCancelListeners?.();
+    this.removeRequestCancelListeners = undefined;
+    this.requestController = undefined;
   }
 
   /**
@@ -2533,6 +2689,10 @@ class Connection extends EventEmitter {
    * @private
    */
   sendLogin7Packet() {
+    // A new login attempt (e.g. after a transient failure or rerouting)
+    // negotiates vector support from scratch.
+    this.vectorSupportVersion = 0;
+
     const payload = new Login7Payload({
       tdsVersion: versions[this.config.options.tdsVersion],
       packetSize: this.config.options.packetSize,
@@ -2542,6 +2702,11 @@ class Connection extends EventEmitter {
       clientTimeZone: new Date().getTimezoneOffset(),
       clientLcid: 0x00000409
     });
+
+    this.loginVectorSupportVersion = this.requestedVectorSupportVersion();
+    if (this.loginVectorSupportVersion > 0) {
+      payload.vectorSupportVersion = this.loginVectorSupportVersion;
+    }
 
     const { authentication } = this.config;
     switch (authentication.type) {
@@ -2731,8 +2896,21 @@ class Connection extends EventEmitter {
    *
    * @param request A {@link Request} object representing the request.
    */
-  execSqlBatch(request: Request) {
-    this.makeRequest(request, TYPE.SQL_BATCH, new SqlBatchPayload(request.sqlTextOrProcedure!, this.currentTransactionDescriptor(), this.config.options));
+  execSqlBatch(request: Request): void
+
+  /**
+   * Execute the SQL batch represented by {@link Request}, with the given
+   * options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  execSqlBatch(request: Request, options?: ExecutionOptions): void
+
+  execSqlBatch(request: Request, options?: ExecutionOptions) {
+    this.makeRequest(request, TYPE.SQL_BATCH, new SqlBatchPayload(request.sqlTextOrProcedure!, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
@@ -2740,6 +2918,62 @@ class Connection extends EventEmitter {
    */
   resolveRequestParameter(parameter: Parameter): ResolvedParameter {
     return resolveParameter(parameter, this.databaseCollation, this.config.options);
+  }
+
+  /**
+   * The VECTORSUPPORT version requested at login: the version selected with
+   * `vectorTypeSupport`, or `0` if vector support is not requested.
+   * Feature extensions require TDS 7.4, and `float16` vectors require
+   * `Float16Array`.
+   *
+   * @private
+   */
+  requestedVectorSupportVersion(): number {
+    if (versions[this.config.options.tdsVersion] < versions['7_4']) {
+      return 0;
+    }
+
+    const version = VECTOR_TYPE_SUPPORT_VERSIONS[this.config.options.vectorTypeSupport];
+    return float16ArraySupported() ? version : Math.min(version, VECTOR_SUPPORT_VERSION.V1);
+  }
+
+  /**
+   * Returns an error if any of the given types is a vector type that can not
+   * be sent on this connection because the required vector support was not
+   * negotiated, and `undefined` otherwise. A vector type's required version
+   * depends on its base type.
+   *
+   * @private
+   */
+  checkVectorSupport(types: Iterable<VectorTypeUse>): RequestError | undefined {
+    let required = 0;
+    for (const usage of types) {
+      if (usage != null) {
+        required = Math.max(required, requiredVectorSupportVersion(usage.type, usage.baseType));
+      }
+    }
+
+    if (required <= this.vectorSupportVersion) {
+      return undefined;
+    }
+
+    let message;
+    const option = this.config.options.vectorTypeSupport;
+    if (versions[this.config.options.tdsVersion] < versions['7_4']) {
+      message = 'Vector support was not negotiated with the server because the TDS version in use (`' + this.config.options.tdsVersion + '`) is lower than `7_4`. `TYPES.Vector` requires TDS version `7_4`.';
+    } else if (option === 'off') {
+      message = 'Vector support is disabled. Set the `vectorTypeSupport` connection option to `\'v1\'` or `\'v2\'` to use `TYPES.Vector`.';
+    } else if (VECTOR_TYPE_SUPPORT_VERSIONS[option] < required) {
+      message = 'The `vectorTypeSupport` connection option (`\'' + option + '\'`) does not include `float16` vectors. Set it to `\'v2\'` to use `float16` vectors.';
+    } else if (this.requestedVectorSupportVersion() < required) {
+      message = '`float16` vectors require Float16Array, which is not available in this version of Node.js. Use Node.js 24 or later.';
+    } else if (this.vectorSupportVersion === 0) {
+      message = 'The server does not support the `vector` data type. `TYPES.Vector` requires SQL Server 2025 (or newer), Azure SQL Database, Azure SQL Managed Instance or SQL database in Microsoft Fabric.';
+    } else {
+      message = 'The server only supports vector support version ' + this.vectorSupportVersion + ', which does not include `float16` vectors. `float16` vectors require version ' + required + '.';
+    }
+
+    return new RequestError(message, 'EVECTORNOTSUPPORTED');
   }
 
   /**
@@ -2757,7 +2991,20 @@ class Connection extends EventEmitter {
    *
    * @param request A {@link Request} object representing the request.
    */
-  execSql(request: Request) {
+  execSql(request: Request): void
+
+  /**
+   * Execute the SQL represented by {@link Request}, with the given options
+   * for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  execSql(request: Request, options?: ExecutionOptions): void
+
+  execSql(request: Request, options?: ExecutionOptions) {
     try {
       request.validateParameters(this.databaseCollation, this.config.options);
     } catch (error: any) {
@@ -2797,13 +3044,23 @@ class Connection extends EventEmitter {
       parameters.push(...request.resolvedParameters);
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_ExecuteSql, parameters, this.currentTransactionDescriptor(), this.config.options));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_ExecuteSql, parameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
    * Creates a new BulkLoad instance.
    *
-   * @param table The name of the table to bulk-insert into.
+   * `table` is inserted into the generated SQL as-is, so it can be any T-SQL
+   * table reference, like `MyTable`, `dbo.MyTable`, `[my schema].[my table]` or
+   * `#tempTable`. Because it is not quoted or escaped, never build it from
+   * untrusted input. If a name can contain special characters, quote each part
+   * yourself as a delimited identifier, doubling any `]` (e.g. `[my]]table]`).
+   *
+   * The same applies to the column names used as keys of `options.order`.
+   * Column names passed to {@link BulkLoad.addColumn} are quoted and escaped
+   * by tedious.
+   *
+   * @param table The T-SQL reference of the table to bulk-insert into. It is used as-is, without quoting or escaping.
    * @param options A set of bulk load options.
    */
   newBulkLoad(table: string, callback: BulkLoadCallback): BulkLoad
@@ -2890,13 +3147,40 @@ class Connection extends EventEmitter {
    */
   execBulkLoad(bulkLoad: BulkLoad, rows: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>): void
 
-  execBulkLoad(bulkLoad: BulkLoad, rows?: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>) {
+  /**
+   * Execute a {@link BulkLoad}, with the given options for this execution,
+   * e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param bulkLoad A previously created {@link BulkLoad}.
+   * @param rows A {@link Iterable} or {@link AsyncIterable} that contains the rows that should be bulk loaded.
+   * @param options Options of this execution.
+   */
+  execBulkLoad(bulkLoad: BulkLoad, rows: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>, options?: ExecutionOptions): void
+
+  execBulkLoad(bulkLoad: BulkLoad, rows?: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>, options?: ExecutionOptions) {
     bulkLoad.executionStarted = true;
+
+    const signal = options?.signal;
 
     // Owns the row source from here on: the first row is requested now,
     // the rest are read once the server has accepted the `INSERT BULK`
     // statement, and the source is closed if that never happens.
     const payload = new BulkLoadPayload(bulkLoad, rows ?? []);
+
+    // Checked before the `INSERT BULK` statement is sent: once the server has
+    // accepted it, it expects the bulk load data.
+    const vectorError = this.state === this.STATE.LOGGED_IN && !bulkLoad.canceled && !signal?.aborted ? this.checkVectorSupport(bulkLoad.columns) : undefined;
+    if (vectorError) {
+      this.debug.log(vectorError.message);
+      payload.close();
+      bulkLoad.error = vectorError;
+      process.nextTick(() => {
+        bulkLoad.callback(vectorError);
+      });
+      return;
+    }
 
     const onCancel = () => {
       request.cancel();
@@ -2911,6 +3195,7 @@ class Connection extends EventEmitter {
         }
         payload.close();
         bulkLoad.error = error;
+
         bulkLoad.callback(error);
         return;
       }
@@ -2922,12 +3207,19 @@ class Connection extends EventEmitter {
         payload.close();
       }
 
-      this.makeRequest(bulkLoad, TYPE.BULK_LOAD, payload);
+      this.makeRequest(bulkLoad, TYPE.BULK_LOAD, payload, signal);
     });
 
     bulkLoad.once('cancel', onCancel);
 
-    this.execSqlBatch(request);
+    // The signal is passed on to both requests a bulk load consists of, the
+    // `INSERT BULK` statement and the rows, so that, as for any other
+    // request, it is only listened to once `makeRequest` accepted the
+    // request. A bulk load that is rejected, e.g. because it is executed
+    // again while it is still in progress, is then not affected by its
+    // signal. If the signal is aborted already, the `INSERT BULK` statement
+    // is not sent, and its abort error completes the bulk load above.
+    this.execSqlBatch(request, { signal });
   }
 
   /**
@@ -2936,10 +3228,30 @@ class Connection extends EventEmitter {
    * The request can then be used in subsequent calls to
    * {@link execute} and {@link unprepare}
    *
+   * A VECTOR value can supply the dimensions and base type at preparation.
+   * The successful declaration is retained for subsequent executions,
+   * including NULL values; every value must match that declaration.
+   *
    * @param request A {@link Request} object representing the request.
-   *   Parameters only require a name and type. Parameter values are ignored.
+   *   Non-VECTOR parameters only require a name and type; their values are ignored.
    */
-  prepare(request: Request) {
+  prepare(request: Request): void
+
+  /**
+   * Prepare the SQL represented by the request, with the given options for
+   * this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   *   Non-VECTOR parameters only require a name and type; their values are ignored.
+   *   VECTOR dimensions and base type are inferred from the value or supplied
+   *   explicitly through the parameter options.
+   * @param options Options of this execution.
+   */
+  prepare(request: Request, options?: ExecutionOptions): void
+
+  prepare(request: Request, options?: ExecutionOptions) {
     const parameters: ResolvedParameter[] = [];
 
     parameters.push(this.resolveRequestParameter({
@@ -2952,10 +3264,29 @@ class Connection extends EventEmitter {
       scale: undefined
     }));
 
+    const declaration: { error?: RequestError } = {};
+    const params = request.parameters.length ? request.makeParamsParameter(request.parameters, (error) => {
+      declaration.error = error;
+    }) : null;
+    if (declaration.error) {
+      const error = declaration.error;
+      if (this.request !== request) {
+        request.error = error;
+      }
+      const callback = this.request === request ? request.userCallback : request.callback;
+
+      process.nextTick(() => {
+        this.debug.log(error.message);
+        callback.call(request, error);
+      });
+
+      return;
+    }
+
     parameters.push(this.resolveRequestParameter({
       type: TYPES.NVarChar,
       name: 'params',
-      value: request.parameters.length ? request.makeParamsParameter(request.parameters) : null,
+      value: params,
       output: false,
       length: undefined,
       precision: undefined,
@@ -2972,10 +3303,18 @@ class Connection extends EventEmitter {
       scale: undefined
     }));
 
+    const vectorParameters = new Map<string, Pick<Parameter, 'length' | 'baseType'>>();
+    for (const parameter of request.parameters) {
+      if (parameter.type === TYPES.Vector) {
+        const { length, baseType } = this.resolveRequestParameter(parameter).data;
+        vectorParameters.set(parameter.name, { length, baseType });
+      }
+    }
+    request.preparingVectorParameters = vectorParameters;
     request.preparing = true;
 
     // The prepared statement's handle is stored by the `RequestTokenHandler`.
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Prepare, parameters, this.currentTransactionDescriptor(), this.config.options));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Prepare, parameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
@@ -3011,8 +3350,26 @@ class Connection extends EventEmitter {
    *   The object's values are passed as the parameters' values when the
    *   request is executed.
    */
-  execute(request: Request, parameters?: { [key: string]: unknown }) {
+  execute(request: Request, parameters?: { [key: string]: unknown }): void
+
+  /**
+   * Execute previously prepared SQL, using the supplied parameters, with the
+   * given options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A previously prepared {@link Request}.
+   * @param parameters  An object whose names correspond to the names of
+   *   parameters that were added to the {@link Request} before it was prepared.
+   *   The object's values are passed as the parameters' values when the
+   *   request is executed.
+   * @param options Options of this execution.
+   */
+  execute(request: Request, parameters?: { [key: string]: unknown }, options?: ExecutionOptions): void
+
+  execute(request: Request, parameters?: { [key: string]: unknown }, options?: ExecutionOptions) {
     const executeParameters: ResolvedParameter[] = [];
+    let vectorValidationFailed = false;
 
     executeParameters.push(this.resolveRequestParameter({
       type: TYPES.Int,
@@ -3029,23 +3386,40 @@ class Connection extends EventEmitter {
       for (let i = 0, len = request.parameters.length; i < len; i++) {
         const parameter = request.parameters[i];
 
-        executeParameters.push(this.resolveRequestParameter({
-          ...parameter,
-          value: parameters ? parameters[parameter.name] : null
-        }));
+        try {
+          executeParameters.push(this.resolveRequestParameter({
+            ...parameter,
+            ...(parameter.type === TYPES.Vector ? request.preparedVectorParameters.get(parameter.name) : undefined),
+            value: parameters ? parameters[parameter.name] : null
+          }));
+        } catch (error: any) {
+          if (parameter.type !== TYPES.Vector) {
+            throw error;
+          }
+          vectorValidationFailed = true;
+          throw new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM', { cause: error });
+        }
       }
     } catch (error: any) {
-      request.error = error;
+      const activeVectorExecution = vectorValidationFailed && this.request === request;
+      if (!activeVectorExecution) {
+        request.error = error;
+      }
+      const callback = request.userCallback;
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        request.callback(error);
+        if (activeVectorExecution) {
+          callback.call(request, error);
+        } else {
+          request.callback(error);
+        }
       });
 
       return;
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Execute, executeParameters, this.currentTransactionDescriptor(), this.config.options));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Execute, executeParameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
@@ -3053,7 +3427,20 @@ class Connection extends EventEmitter {
    *
    * @param request A {@link Request} object representing the request.
    */
-  callProcedure(request: Request) {
+  callProcedure(request: Request): void
+
+  /**
+   * Call a stored procedure represented by {@link Request}, with the given
+   * options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  callProcedure(request: Request, options?: ExecutionOptions): void
+
+  callProcedure(request: Request, options?: ExecutionOptions) {
     try {
       request.validateParameters(this.databaseCollation, this.config.options);
     } catch (error: any) {
@@ -3067,7 +3454,7 @@ class Connection extends EventEmitter {
       return;
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(request.sqlTextOrProcedure!, request.resolvedParameters, this.currentTransactionDescriptor(), this.config.options));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(request.sqlTextOrProcedure!, request.resolvedParameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
@@ -3261,91 +3648,151 @@ class Connection extends EventEmitter {
   /**
    * @private
    */
-  makeRequest(request: Request | BulkLoad, packetType: number, payload: (Iterable<Buffer> | AsyncIterable<Buffer>) & { toString: (indent?: string) => string }) {
+  makeRequest(request: Request | BulkLoad, packetType: number, payload: (Iterable<Buffer> | AsyncIterable<Buffer>) & { toString: (indent?: string) => string }, signal?: AbortSignal) {
     // Clear any error left over from a previous execution of this request,
     // even if the request is rejected before being sent.
     request.error = undefined;
+
+    // Vector values can only be sent once vector support was negotiated.
+    const vectorError = payload instanceof RpcRequestPayload ? this.checkVectorSupport(parameterTypes(payload.parameters)) : undefined;
 
     if (this.state !== this.STATE.LOGGED_IN) {
       const message = 'Requests can only be made in the ' + this.STATE.LOGGED_IN.name + ' state, not the ' + this.state.name + ' state';
       this.debug.log(message);
       request.callback(new RequestError(message, 'EINVALIDSTATE'));
-    } else if (request.canceled) {
+      return;
+    }
+
+    // A request that was canceled before it was executed, or whose signal is
+    // aborted already, is not sent at all.
+    if (request.canceled) {
       process.nextTick(() => {
         request.callback(new RequestError('Canceled.', 'ECANCEL'));
       });
+      return;
+    }
+
+    if (signal?.aborted) {
+      const error = abortError(signal);
+      process.nextTick(() => {
+        request.callback(error);
+      });
+      return;
+    }
+
+    if (vectorError) {
+      this.debug.log(vectorError.message);
+      process.nextTick(() => {
+        request.callback(vectorError);
+      });
+      return;
+    }
+
+    if (packetType === TYPE.SQL_BATCH) {
+      this.isSqlBatch = true;
     } else {
-      if (packetType === TYPE.SQL_BATCH) {
-        this.isSqlBatch = true;
-      } else {
-        this.isSqlBatch = false;
+      this.isSqlBatch = false;
+    }
+
+    this.request = request;
+    this.attentionSent = false;
+    request.connection! = this;
+    request.rowCount! = 0;
+    request.rows! = [];
+    request.rst! = [];
+
+    // This execution is canceled by aborting its controller, with the error
+    // the request then completes with: by `cancel()`, by the request timeout
+    // (see `requestTimeout`), or by the execution's abort signal. The
+    // request's `cancel` event and the signal are only listened to once the
+    // request is accepted: a rejected execution must not affect the request,
+    // which might still be executing another time.
+    const controller = new AbortController();
+    this.requestController = controller;
+
+    const onCancel = () => {
+      // The request is canceled already, so it is not marked again: a
+      // rejected execution of it, started from another `cancel` listener,
+      // may have reset `canceled` in the meantime, and the `cancel` event
+      // must only be emitted once.
+      this.abortRequest(new RequestError('Canceled.', 'ECANCEL'), false);
+    };
+    const onSignalAbort = () => {
+      this.abortRequest(abortError(signal!));
+    };
+
+    request.once('cancel', onCancel);
+    signal?.addEventListener('abort', onSignalAbort, { once: true });
+    this.removeRequestCancelListeners = () => {
+      request.removeListener('cancel', onCancel);
+      signal?.removeEventListener('abort', onSignalAbort);
+    };
+
+    // Whether the request message was sent off in full.
+    let messageSent = false;
+
+    // This listener is registered before any other listener of the
+    // controller's signal (e.g. the `SentClientRequest` state's), and so
+    // always runs first. Those rely on `attentionSent` being set already.
+    controller.signal.addEventListener('abort', () => {
+      if (messageSent) {
+        // The server received the whole request message, so it has to be
+        // told to stop processing it with an attention message.
+        this.messageIo.sendMessage(TYPE.ATTENTION);
+        this.attentionSent = true;
+        this.createCancelTimer();
+        return;
       }
 
-      this.request = request;
-      this.attentionSent = false;
-      request.connection! = this;
-      request.rowCount! = 0;
-      request.rows! = [];
-      request.rst! = [];
+      payloadStream.unpipe(message);
+      payloadStream.destroy();
 
-      const onCancel = () => {
-        payloadStream.unpipe(message);
-        payloadStream.destroy();
+      // The request error might already be set, e.g. if the payload
+      // stream errored before the cancellation.
+      request.error ??= controller.signal.reason;
 
-        // The request error might already be set, e.g. if the payload
-        // stream errored before the cancellation.
-        request.error ??= new RequestError('Canceled.', 'ECANCEL');
+      // set the ignore bit and end the message.
+      message.ignore = true;
+      message.end();
 
-        // set the ignore bit and end the message.
-        message.ignore = true;
-        message.end();
+      // The server responds to the ignored message like to any other
+      // request message. If that response never arrives (e.g. because
+      // the server has become unresponsive), the cancel timer ensures
+      // the canceled request still completes.
+      this.createCancelTimer();
 
-        // The server responds to the ignored message like to any other
-        // request message. If that response never arrives (e.g. because
-        // the server has become unresponsive), the cancel timer ensures
-        // the canceled request still completes.
-        this.createCancelTimer();
+      if (request instanceof Request && request.paused) {
+        // resume the request if it was paused so we can read the remaining tokens
+        request.resume();
+      }
+    }, { once: true });
 
-        if (request instanceof Request && request.paused) {
-          // resume the request if it was paused so we can read the remaining tokens
-          request.resume();
-        }
-      };
+    this.createRequestTimer();
 
-      request.once('cancel', onCancel);
+    const message = new Message({ type: packetType, resetConnection: this.resetConnectionOnNextRequest });
+    this.messageIo.outgoingMessageStream.write(message);
+    this.transitionTo(this.STATE.SENT_CLIENT_REQUEST);
 
-      this.createRequestTimer();
+    message.once('finish', () => {
+      messageSent = true;
 
-      const message = new Message({ type: packetType, resetConnection: this.resetConnectionOnNextRequest });
-      this.messageIo.outgoingMessageStream.write(message);
-      this.transitionTo(this.STATE.SENT_CLIENT_REQUEST);
-
-      message.once('finish', () => {
-        request.removeListener('cancel', onCancel);
-        // Prepend the listener so it always runs before the
-        // `SentClientRequest` state's `cancel` handler, regardless of the
-        // order in which the two were registered. The latter relies on
-        // `attentionSent` already being set, which only this listener does.
-        request.prependOnceListener('cancel', this._cancelAfterRequestSent);
-
-        this.resetConnectionOnNextRequest = false;
-        this.debug.payload(function() {
-          return payload!.toString('  ');
-        });
+      this.resetConnectionOnNextRequest = false;
+      this.debug.payload(function() {
+        return payload!.toString('  ');
       });
+    });
 
-      const payloadStream = Readable.from(payload);
-      payloadStream.once('error', (error) => {
-        payloadStream.unpipe(message);
+    const payloadStream = Readable.from(payload);
+    payloadStream.once('error', (error) => {
+      payloadStream.unpipe(message);
 
-        // Only set a request error if no error was set yet.
-        request.error ??= error;
+      // Only set a request error if no error was set yet.
+      request.error ??= error;
 
-        message.ignore = true;
-        message.end();
-      });
-      payloadStream.pipe(message);
-    }
+      message.ignore = true;
+      message.end();
+    });
+    payloadStream.pipe(message);
   }
 
   /**
@@ -3663,6 +4110,7 @@ class Connection extends EventEmitter {
             credentials = authentication.options.credential;
             break;
           case 'azure-active-directory-password':
+            azureActiveDirectoryPasswordDeprecationWarning.emit();
             credentials = new UsernamePasswordCredential(
               authentication.options.tenantId ?? 'common',
               authentication.options.clientId,
@@ -3833,11 +4281,10 @@ Connection.prototype.STATE = {
         // event on the parser's internal stream and crash the process.
         const onParserError = (err: Error) => {
           // The request is about to fail through the socket error path, so
-          // detach its listeners first: a late `cancel()` must not write an
-          // attention packet to the destroyed socket. (On the canceled-drain
-          // path below these were never attached, and removal is a no-op.)
-          this.request?.removeListener('cancel', this._cancelAfterRequestSent);
-          this.request?.removeListener('cancel', onCancel);
+          // detach its listeners first. (On the canceled-drain path below
+          // these were never attached, and removal is a no-op.) Failing the
+          // request releases its controller, so a late `cancel()` does not
+          // write an attention packet to the destroyed socket.
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
@@ -3853,7 +4300,11 @@ Connection.prototype.STATE = {
         // no-ops), and need to ensure the next message (containing the
         // attention acknowledgement) is handled by the `SENT_ATTENTION`
         // state.
-        if (this.request?.canceled && this.attentionSent) {
+        //
+        // This asks the execution's controller, not `request.canceled`: a
+        // rejected execution of the same request (e.g. one started from a
+        // `cancel` listener) resets `canceled` while this one is canceled.
+        if (this.requestController?.signal.aborted && this.attentionSent) {
           return this.transitionTo(this.STATE.SENT_ATTENTION);
         }
 
@@ -3872,7 +4323,7 @@ Connection.prototype.STATE = {
           onPause();
         }
 
-        const onCancel = () => {
+        const onAbort = () => {
           // If the request was canceled before the request message was
           // fully sent, the message was terminated with the `IGNORE` bit
           // set and no attention message was sent. The server's response
@@ -3891,8 +4342,8 @@ Connection.prototype.STATE = {
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
-          // The `_cancelAfterRequestSent` callback will have sent a
-          // attention message, so now we need to also switch to
+          // The abort listener registered in `makeRequest` will have sent
+          // an attention message, so now we need to also switch to
           // the `SENT_ATTENTION` state to make sure the attention ack
           // message is processed correctly.
           this.transitionTo(this.STATE.SENT_ATTENTION);
@@ -3901,8 +4352,6 @@ Connection.prototype.STATE = {
         const onEndOfMessage = () => {
           tokenStreamParser.removeListener('error', onParserError);
 
-          this.request?.removeListener('cancel', this._cancelAfterRequestSent);
-          this.request?.removeListener('cancel', onCancel);
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
@@ -3912,9 +4361,11 @@ Connection.prototype.STATE = {
           // completes the cancellation.
           this.clearCancelTimer();
 
-          this.transitionTo(this.STATE.LOGGED_IN);
           const sqlRequest = this.request as Request;
           this.request = undefined;
+          this.releaseRequestController();
+          this.transitionTo(this.STATE.LOGGED_IN);
+
           if (this.config.options.tdsVersion < '7_2' && sqlRequest.error && this.isSqlBatch) {
             this.inTransaction = false;
           }
@@ -3922,7 +4373,10 @@ Connection.prototype.STATE = {
         };
 
         tokenStreamParser.once('end', onEndOfMessage);
-        this.request?.once('cancel', onCancel);
+
+        // Registered after the abort listener of `makeRequest`, so it always
+        // runs after that one, once the attention message was sent.
+        this.requestController?.signal.addEventListener('abort', onAbort, { once: true });
       })();
 
     },
@@ -3980,15 +4434,16 @@ Connection.prototype.STATE = {
           this.attentionSent = false;
           this.clearCancelTimer();
 
+          // The request completes with the error it was canceled with:
+          // `ECANCEL` for `cancel()`, `ETIMEOUT` for its request timeout, or
+          // an abort error for its abort signal.
           const sqlRequest = this.request!;
+          const error: Error = this.requestController!.signal.reason;
           this.request = undefined;
+          this.releaseRequestController();
           this.transitionTo(this.STATE.LOGGED_IN);
 
-          if (sqlRequest.error && sqlRequest.error instanceof RequestError && sqlRequest.error.code === 'ETIMEOUT') {
-            sqlRequest.callback(sqlRequest.error);
-          } else {
-            sqlRequest.callback(new RequestError('Canceled.', 'ECANCEL'));
-          }
+          sqlRequest.callback(error);
         }
       })().catch((err) => {
         process.nextTick(() => {
