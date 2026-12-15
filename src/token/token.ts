@@ -390,6 +390,12 @@ export class FeatureExtAckToken extends Token {
    * undefined when UTF8_SUPPORT not included in token. */
   declare utf8Support: boolean | undefined;
 
+  /** Raw data of the VECTORSUPPORT acknowledgement. Contains the
+   * VECTORSUPPORT version chosen by the server as its single byte.
+   *
+   * undefined when VECTORSUPPORT not included in token. */
+  declare vectorSupport: Buffer | undefined;
+
   /**
    * The version of the column encryption feature (Always Encrypted) that
    * the server acknowledged.
@@ -398,11 +404,12 @@ export class FeatureExtAckToken extends Token {
    */
   declare columnEncryptionVersion: number | undefined;
 
-  constructor(fedAuth: Buffer | undefined, utf8Support: boolean | undefined, columnEncryptionVersion?: number | undefined) {
+  constructor(fedAuth: Buffer | undefined, utf8Support: boolean | undefined, vectorSupport?: Buffer | undefined, columnEncryptionVersion?: number | undefined) {
     super('FEATUREEXTACK', 'onFeatureExtAck');
 
     this.fedAuth = fedAuth;
     this.utf8Support = utf8Support;
+    this.vectorSupport = vectorSupport;
     this.columnEncryptionVersion = columnEncryptionVersion;
   }
 }

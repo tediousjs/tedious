@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import { type Parameter, type DataType, type ResolvedParameter, resolveParameter } from './data-type';
+import { Vector, type VectorBaseType } from './data-types/vector';
 import { RequestError } from './errors';
 
 import Connection, { type InternalConnectionOptions } from './connection';
@@ -40,6 +41,12 @@ export interface ParameterOptions {
   output?: boolean;
   length?: number;
   precision?: number;
+
+  /**
+   * For Vector, the base type when there is no value to infer it from:
+   * `'float32'` (the default) or `'float16'`.
+   */
+  baseType?: VectorBaseType;
 
   /**
    * For Numeric and Decimal, the number of digits after the decimal point.
@@ -117,6 +124,13 @@ class Request extends EventEmitter {
    * @private
    */
   declare preparing: boolean;
+  /**
+   * VECTOR declarations belonging to the pending and successful prepare.
+   *
+   * @private
+   */
+  declare preparingVectorParameters: Map<string, Pick<Parameter, 'length' | 'baseType'>> | undefined;
+  declare preparedVectorParameters: Map<string, Pick<Parameter, 'length' | 'baseType'>>;
   /**
    * @private
    */
@@ -462,6 +476,8 @@ class Request extends EventEmitter {
     this.parameters = [];
     this.parametersByName = {};
     this.preparing = false;
+    this.preparingVectorParameters = undefined;
+    this.preparedVectorParameters = new Map();
     this.handle = undefined;
     this.canceled = false;
     this.paused = false;
@@ -491,9 +507,14 @@ class Request extends EventEmitter {
 
       if (this.preparing) {
         this.preparing = false;
+        const vectorParameters = this.preparingVectorParameters;
+        this.preparingVectorParameters = undefined;
         if (err) {
           this.emit('error', err);
         } else {
+          if (vectorParameters) {
+            this.preparedVectorParameters = vectorParameters;
+          }
           this.emit('prepared');
         }
       } else {
@@ -534,10 +555,16 @@ class Request extends EventEmitter {
    *   `request.addParameter('createdAt', TYPES.DateTime2, date, { scale: 3 })`
    *   sends the value with three fractional-second digits. For DateTime2
    *   parameters, the default is 7 for non-null values and 0 for `null` values.
+   *
+   *   For `TYPES.Vector`, the value must be a `Float32Array` or
+   *   `Float16Array`, which determines the base type. `length` is the number
+   *   of dimensions. It is inferred from the value, and required when the
+   *   value is `null` or `undefined`, e.g. for an output parameter. Set
+   *   `baseType` to `'float16'` when there is no value.
    */
   // TODO: `type` must be a valid TDS value type
   addParameter(name: string, type: DataType, value?: unknown, options?: Readonly<ParameterOptions> | null) {
-    const { output = false, length, precision, scale, forceEncrypt } = options ?? {};
+    const { output = false, length, precision, scale, baseType, forceEncrypt } = options ?? {};
 
     const parameter: Parameter = {
       type: type,
@@ -546,7 +573,8 @@ class Request extends EventEmitter {
       output: output,
       length: length,
       precision: precision,
-      scale: scale
+      scale: scale,
+      baseType: baseType
     };
 
     if (forceEncrypt) {
@@ -579,7 +607,9 @@ class Request extends EventEmitter {
   /**
    * @private
    */
-  makeParamsParameter(parameters: Parameter[]) {
+  makeParamsParameter(parameters: Parameter[]): string;
+  makeParamsParameter(parameters: Parameter[], onVectorError: (error: RequestError) => void): string | undefined;
+  makeParamsParameter(parameters: Parameter[], onVectorError?: (error: RequestError) => void) {
     let paramsParameter = '';
     for (let i = 0, len = parameters.length; i < len; i++) {
       const parameter = parameters[i];
@@ -587,7 +617,19 @@ class Request extends EventEmitter {
         paramsParameter += ', ';
       }
       paramsParameter += '@' + parameter.name + ' ';
-      paramsParameter += parameter.type.declaration(parameter);
+      try {
+        paramsParameter += parameter.type.declaration(parameter);
+      } catch (error: any) {
+        if (parameter.type !== Vector) {
+          throw error;
+        }
+        const requestError = new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM', { cause: error });
+        if (onVectorError) {
+          onVectorError(requestError);
+          return;
+        }
+        throw requestError;
+      }
       if (parameter.output) {
         paramsParameter += ' OUTPUT';
       }

@@ -46,7 +46,8 @@ import { validateColumnEncryptionOptions } from './always-encrypted/options';
 import { createDescribeRequest, describeStatement, encryptParameters, ParameterEncryptionMetadataCache, type ParameterEncryptionMetadata } from './always-encrypted/parameter-encryption';
 import { COLUMN_ENCRYPTION_VERSION, type ColumnEncryptionOptions, type InternalColumnEncryptionOptions } from './always-encrypted/types';
 
-import { type Parameter, type ResolvedParameter, TYPES, resolveParameter } from './data-type';
+import { type Parameter, type ResolvedParameter, type DataType, TYPES, resolveParameter } from './data-type';
+import { VECTOR_SUPPORT_VERSION, float16ArraySupported, requiredVectorSupportVersion, type VectorBaseType } from './data-types/vector';
 import { BulkLoadPayload, type Row as BulkLoadRow } from './bulk-load-payload';
 import { Collation } from './collation';
 import Procedures from './special-stored-procedure';
@@ -201,6 +202,53 @@ const DEFAULT_LANGUAGE = 'us_english';
  * @private
  */
 const DEFAULT_DATEFORMAT = 'mdy';
+
+/**
+ * The values of the `vectorTypeSupport` connection option, see {@link ConnectionOptions.vectorTypeSupport}.
+ */
+export type VectorTypeSupport = 'off' | 'v1' | 'v2';
+
+/**
+ * The VECTORSUPPORT version requested at login for each `vectorTypeSupport`
+ * value.
+ *
+ * @private
+ */
+const VECTOR_TYPE_SUPPORT_VERSIONS: { [key in VectorTypeSupport]: number } = {
+  off: 0,
+  v1: VECTOR_SUPPORT_VERSION.V1,
+  v2: VECTOR_SUPPORT_VERSION.V2
+};
+
+/**
+ * A data type as used by a parameter or column, with the base type that
+ * applies to `TYPES.Vector`.
+ *
+ * @private
+ */
+interface VectorTypeUse {
+  type: DataType;
+  baseType?: VectorBaseType | undefined;
+}
+
+/**
+ * The types of RPC parameters, including the column types of table-valued
+ * parameters.
+ *
+ * @private
+ */
+function * parameterTypes(parameters: ResolvedParameter[]): Generator<VectorTypeUse> {
+  for (const parameter of parameters) {
+    yield { type: parameter.type, baseType: parameter.data.baseType };
+
+    if (parameter.type === TYPES.TVP) {
+      const table = parameter.data.value as { columns: VectorTypeUse[] } | null;
+      if (table) {
+        yield * table.columns;
+      }
+    }
+  }
+}
 
 interface AzureActiveDirectoryMsiAppServiceAuthentication {
   type: 'azure-active-directory-msi-app-service';
@@ -409,6 +457,7 @@ export interface InternalConnectionOptions {
   trustServerCertificate: boolean;
   useColumnNames: boolean;
   useUTC: boolean;
+  vectorTypeSupport: VectorTypeSupport;
   workstationId: undefined | string;
   lowerCaseGuids: boolean;
 }
@@ -927,6 +976,26 @@ export interface ConnectionOptions {
   useUTC?: boolean;
 
   /**
+   * Determines whether, and up to which version, native support for the `vector` data type is negotiated with the
+   * server at login (requires TDS 7.4).
+   *
+   * * `'off'`: vector support is not requested. The server sends `vector` values as JSON array text in
+   *   `varchar(max)`, and `TYPES.Vector` parameters, bulk load columns and TVP columns are rejected. Vectors can
+   *   still be sent manually as JSON array text with `TYPES.NVarChar`, wrapped in `CAST(@v AS vector(n))` where a
+   *   vector function such as `VECTOR_DISTANCE` needs a `vector` argument.
+   * * `'v1'`: `vector` values with `float32` elements are exchanged in the native binary format.
+   * * `'v2'`: `vector` values with `float32` or `float16` elements are exchanged in the native binary format.
+   *   `float16` parameters, bulk load columns and TVP columns require it, along with `Float16Array`
+   *   (Node.js 24 or later). On Node.js versions without `Float16Array`, version 1 is requested instead.
+   *
+   * The server acknowledges the highest version both sides support. Servers without the `vector` data type ignore
+   * the request.
+   *
+   * (default: `'off'`)
+   */
+  vectorTypeSupport?: VectorTypeSupport;
+
+  /**
    * The workstation ID (WSID) of the client, default os.hostname().
    * Used for identifying a specific client in profiling, logging or
    * tracing client activity in SQLServer.
@@ -1178,6 +1247,23 @@ class Connection extends EventEmitter {
    * @private
    */
   declare databaseCollation: Collation | undefined;
+
+  /**
+   * The VECTORSUPPORT version acknowledged by the server at login, or `0` if
+   * vector support was not negotiated. See `vectorTypeSupport`.
+   *
+   * @private
+   */
+  declare vectorSupportVersion: number;
+
+  /**
+   * The VECTORSUPPORT version sent in the last LOGIN7 packet, or `0` if
+   * vector support was not requested. The server's acknowledgement is
+   * checked against it.
+   *
+   * @private
+   */
+  declare loginVectorSupportVersion: number;
 
   /**
    * @private
@@ -1453,6 +1539,7 @@ class Connection extends EventEmitter {
         trustServerCertificate: false,
         useColumnNames: false,
         useUTC: true,
+        vectorTypeSupport: 'off',
         workstationId: undefined,
         lowerCaseGuids: false
       }
@@ -1876,6 +1963,14 @@ class Connection extends EventEmitter {
 
         this.config.options.lowerCaseGuids = config.options.lowerCaseGuids;
       }
+
+      if (config.options.vectorTypeSupport !== undefined) {
+        if (!Object.hasOwn(VECTOR_TYPE_SUPPORT_VERSIONS, config.options.vectorTypeSupport)) {
+          throw new TypeError('The "config.options.vectorTypeSupport" property must be one of \'off\', \'v1\' or \'v2\'.');
+        }
+
+        this.config.options.vectorTypeSupport = config.options.vectorTypeSupport;
+      }
     }
 
     if (config.options?.columnEncryption !== undefined) {
@@ -1929,6 +2024,8 @@ class Connection extends EventEmitter {
     this.attentionSent = false;
     this.requestController = undefined;
     this.removeRequestCancelListeners = undefined;
+    this.vectorSupportVersion = 0;
+    this.loginVectorSupportVersion = 0;
 
     this._onSocketClose = () => {
       this.socketClose();
@@ -2698,6 +2795,10 @@ class Connection extends EventEmitter {
    * @private
    */
   sendLogin7Packet() {
+    // A new login attempt (e.g. after a transient failure or rerouting)
+    // negotiates vector support from scratch.
+    this.vectorSupportVersion = 0;
+
     const payload = new Login7Payload({
       tdsVersion: versions[this.config.options.tdsVersion],
       packetSize: this.config.options.packetSize,
@@ -2707,6 +2808,11 @@ class Connection extends EventEmitter {
       clientTimeZone: new Date().getTimezoneOffset(),
       clientLcid: 0x00000409
     });
+
+    this.loginVectorSupportVersion = this.requestedVectorSupportVersion();
+    if (this.loginVectorSupportVersion > 0) {
+      payload.vectorSupportVersion = this.loginVectorSupportVersion;
+    }
 
     const { authentication } = this.config;
     switch (authentication.type) {
@@ -2926,6 +3032,62 @@ class Connection extends EventEmitter {
   }
 
   /**
+   * The VECTORSUPPORT version requested at login: the version selected with
+   * `vectorTypeSupport`, or `0` if vector support is not requested.
+   * Feature extensions require TDS 7.4, and `float16` vectors require
+   * `Float16Array`.
+   *
+   * @private
+   */
+  requestedVectorSupportVersion(): number {
+    if (versions[this.config.options.tdsVersion] < versions['7_4']) {
+      return 0;
+    }
+
+    const version = VECTOR_TYPE_SUPPORT_VERSIONS[this.config.options.vectorTypeSupport];
+    return float16ArraySupported() ? version : Math.min(version, VECTOR_SUPPORT_VERSION.V1);
+  }
+
+  /**
+   * Returns an error if any of the given types is a vector type that can not
+   * be sent on this connection because the required vector support was not
+   * negotiated, and `undefined` otherwise. A vector type's required version
+   * depends on its base type.
+   *
+   * @private
+   */
+  checkVectorSupport(types: Iterable<VectorTypeUse>): RequestError | undefined {
+    let required = 0;
+    for (const usage of types) {
+      if (usage != null) {
+        required = Math.max(required, requiredVectorSupportVersion(usage.type, usage.baseType));
+      }
+    }
+
+    if (required <= this.vectorSupportVersion) {
+      return undefined;
+    }
+
+    let message;
+    const option = this.config.options.vectorTypeSupport;
+    if (versions[this.config.options.tdsVersion] < versions['7_4']) {
+      message = 'Vector support was not negotiated with the server because the TDS version in use (`' + this.config.options.tdsVersion + '`) is lower than `7_4`. `TYPES.Vector` requires TDS version `7_4`.';
+    } else if (option === 'off') {
+      message = 'Vector support is disabled. Set the `vectorTypeSupport` connection option to `\'v1\'` or `\'v2\'` to use `TYPES.Vector`.';
+    } else if (VECTOR_TYPE_SUPPORT_VERSIONS[option] < required) {
+      message = 'The `vectorTypeSupport` connection option (`\'' + option + '\'`) does not include `float16` vectors. Set it to `\'v2\'` to use `float16` vectors.';
+    } else if (this.requestedVectorSupportVersion() < required) {
+      message = '`float16` vectors require Float16Array, which is not available in this version of Node.js. Use Node.js 24 or later.';
+    } else if (this.vectorSupportVersion === 0) {
+      message = 'The server does not support the `vector` data type. `TYPES.Vector` requires SQL Server 2025 (or newer), Azure SQL Database, Azure SQL Managed Instance or SQL database in Microsoft Fabric.';
+    } else {
+      message = 'The server only supports vector support version ' + this.vectorSupportVersion + ', which does not include `float16` vectors. `float16` vectors require version ' + required + '.';
+    }
+
+    return new RequestError(message, 'EVECTORNOTSUPPORTED');
+  }
+
+  /**
    *  Execute the SQL represented by {@link Request}.
    *
    * As `sp_executesql` is used to execute the SQL, if the same SQL is executed multiples times
@@ -3044,10 +3206,6 @@ class Connection extends EventEmitter {
       request.parameterEncryption = undefined;
     }
 
-    if (!this.acceptsRequest(request)) {
-      return;
-    }
-
     const fail = (error: Error) => {
       request.error = error;
 
@@ -3064,18 +3222,27 @@ class Connection extends EventEmitter {
 
     if (columnEncryption === undefined || described === undefined) {
       const parameter = request.parameters.find((parameter) => parameter.forceEncrypt);
-      if (parameter !== undefined) {
-        let reason = 'table-valued parameters can not be encrypted';
-        if (columnEncryption === undefined) {
-          reason = 'the "columnEncryption" option of the connection is not set';
-        } else if (!enabled) {
-          reason = `the "columnEncryption" option of the request is "${request.columnEncryption}"`;
-        }
-
-        return fail(new RequestError(`The parameter "${parameter.name}" is required to be encrypted (\`forceEncrypt\`), but ${reason}.`, 'ECOLUMNENCRYPTION'));
+      if (parameter === undefined) {
+        // Nothing to encrypt: whether the request is accepted is up to `send`.
+        return send(parameters, signal);
       }
 
-      return send(parameters, signal);
+      if (!this.acceptsRequest(request)) {
+        return;
+      }
+
+      let reason = 'table-valued parameters can not be encrypted';
+      if (columnEncryption === undefined) {
+        reason = 'the "columnEncryption" option of the connection is not set';
+      } else if (!enabled) {
+        reason = `the "columnEncryption" option of the request is "${request.columnEncryption}"`;
+      }
+
+      return fail(new RequestError(`The parameter "${parameter.name}" is required to be encrypted (\`forceEncrypt\`), but ${reason}.`, 'ECOLUMNENCRYPTION'));
+    }
+
+    if (!this.acceptsRequest(request)) {
+      return;
     }
 
     // A request that was canceled before it was executed, or whose signal is
@@ -3421,6 +3588,19 @@ class Connection extends EventEmitter {
     // statement, and the source is closed if that never happens.
     const payload = new BulkLoadPayload(bulkLoad, rows ?? []);
 
+    // Checked before the `INSERT BULK` statement is sent: once the server has
+    // accepted it, it expects the bulk load data.
+    const vectorError = this.state === this.STATE.LOGGED_IN && !bulkLoad.canceled && !signal?.aborted ? this.checkVectorSupport(bulkLoad.columns) : undefined;
+    if (vectorError) {
+      this.debug.log(vectorError.message);
+      payload.close();
+      bulkLoad.error = vectorError;
+      process.nextTick(() => {
+        bulkLoad.callback(vectorError);
+      });
+      return;
+    }
+
     const onCancel = () => {
       request.cancel();
     };
@@ -3467,8 +3647,12 @@ class Connection extends EventEmitter {
    * The request can then be used in subsequent calls to
    * {@link execute} and {@link unprepare}
    *
+   * A VECTOR value can supply the dimensions and base type at preparation.
+   * The successful declaration is retained for subsequent executions,
+   * including NULL values; every value must match that declaration.
+   *
    * @param request A {@link Request} object representing the request.
-   *   Parameters only require a name and type. Parameter values are ignored.
+   *   Non-VECTOR parameters only require a name and type; their values are ignored.
    */
   prepare(request: Request): void
 
@@ -3479,7 +3663,9 @@ class Connection extends EventEmitter {
    * @experimental
    *
    * @param request A {@link Request} object representing the request.
-   *   Parameters only require a name and type. Parameter values are ignored.
+   *   Non-VECTOR parameters only require a name and type; their values are ignored.
+   *   VECTOR dimensions and base type are inferred from the value or supplied
+   *   explicitly through the parameter options.
    * @param options Options of this execution.
    */
   prepare(request: Request, options?: ExecutionOptions): void
@@ -3497,10 +3683,29 @@ class Connection extends EventEmitter {
       scale: undefined
     }));
 
+    const declaration: { error?: RequestError } = {};
+    const params = request.parameters.length ? request.makeParamsParameter(request.parameters, (error) => {
+      declaration.error = error;
+    }) : null;
+    if (declaration.error) {
+      const error = declaration.error;
+      if (this.request !== request) {
+        request.error = error;
+      }
+      const callback = this.request === request ? request.userCallback : request.callback;
+
+      process.nextTick(() => {
+        this.debug.log(error.message);
+        callback.call(request, error);
+      });
+
+      return;
+    }
+
     parameters.push(this.resolveRequestParameter({
       type: TYPES.NVarChar,
       name: 'params',
-      value: request.parameters.length ? request.makeParamsParameter(request.parameters) : null,
+      value: params,
       output: false,
       length: undefined,
       precision: undefined,
@@ -3517,6 +3722,14 @@ class Connection extends EventEmitter {
       scale: undefined
     }));
 
+    const vectorParameters = new Map<string, Pick<Parameter, 'length' | 'baseType'>>();
+    for (const parameter of request.parameters) {
+      if (parameter.type === TYPES.Vector) {
+        const { length, baseType } = this.resolveRequestParameter(parameter).data;
+        vectorParameters.set(parameter.name, { length, baseType });
+      }
+    }
+    request.preparingVectorParameters = vectorParameters;
     request.preparing = true;
 
     // The prepared statement's handle is stored by the `RequestTokenHandler`.
@@ -3575,6 +3788,7 @@ class Connection extends EventEmitter {
 
   execute(request: Request, parameters?: { [key: string]: unknown }, options?: ExecutionOptions) {
     const executeParameters: ResolvedParameter[] = [];
+    let vectorValidationFailed = false;
 
     executeParameters.push(this.resolveRequestParameter({
       type: TYPES.Int,
@@ -3591,17 +3805,34 @@ class Connection extends EventEmitter {
       for (let i = 0, len = request.parameters.length; i < len; i++) {
         const parameter = request.parameters[i];
 
-        executeParameters.push(this.resolveRequestParameter({
-          ...parameter,
-          value: parameters ? parameters[parameter.name] : null
-        }));
+        try {
+          executeParameters.push(this.resolveRequestParameter({
+            ...parameter,
+            ...(parameter.type === TYPES.Vector ? request.preparedVectorParameters.get(parameter.name) : undefined),
+            value: parameters ? parameters[parameter.name] : null
+          }));
+        } catch (error: any) {
+          if (parameter.type !== TYPES.Vector) {
+            throw error;
+          }
+          vectorValidationFailed = true;
+          throw new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM', { cause: error });
+        }
       }
     } catch (error: any) {
-      request.error = error;
+      const activeVectorExecution = vectorValidationFailed && this.request === request;
+      if (!activeVectorExecution) {
+        request.error = error;
+      }
+      const callback = request.userCallback;
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        request.callback(error);
+        if (activeVectorExecution) {
+          callback.call(request, error);
+        } else {
+          request.callback(error);
+        }
       });
 
       return;
@@ -3841,6 +4072,9 @@ class Connection extends EventEmitter {
     // even if the request is rejected before being sent.
     request.error = undefined;
 
+    // Vector values can only be sent once vector support was negotiated.
+    const vectorError = payload instanceof RpcRequestPayload ? this.checkVectorSupport(parameterTypes(payload.parameters)) : undefined;
+
     if (!this.acceptsRequest(request)) {
       // The request was completed with an error.
       return;
@@ -3859,6 +4093,14 @@ class Connection extends EventEmitter {
       const error = abortError(signal);
       process.nextTick(() => {
         request.callback(error);
+      });
+      return;
+    }
+
+    if (vectorError) {
+      this.debug.log(vectorError.message);
+      process.nextTick(() => {
+        request.callback(vectorError);
       });
       return;
     }

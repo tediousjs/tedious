@@ -188,4 +188,22 @@ describe('Connection configuration validation', function() {
       ensureConnectionIsClosed(new Connection(config), () => {});
     });
   });
+
+  it('vectorTypeSupport', function() {
+    const connection = new Connection(config);
+    assert.strictEqual(connection.config.options.vectorTypeSupport, 'off');
+    ensureConnectionIsClosed(connection, () => {});
+
+    for (const value of ['off', 'v1', 'v2']) {
+      config.options.vectorTypeSupport = value;
+      const configured = new Connection(config);
+      assert.strictEqual(configured.config.options.vectorTypeSupport, value);
+      ensureConnectionIsClosed(configured, () => {});
+    }
+
+    config.options.vectorTypeSupport = 'v3';
+    assert.throws(() => {
+      new Connection(config);
+    }, TypeError, 'The "config.options.vectorTypeSupport" property must be one of \'off\', \'v1\' or \'v2\'.');
+  });
 });

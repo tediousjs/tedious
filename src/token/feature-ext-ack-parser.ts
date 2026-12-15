@@ -10,12 +10,14 @@ const FEATURE_ID = {
   GLOBALTRANSACTIONS: 0x05,
   AZURESQLSUPPORT: 0x08,
   UTF8_SUPPORT: 0x0A,
+  VECTOR_SUPPORT: 0x0E,
   TERMINATOR: 0xFF
 };
 
 function featureExtAckParser(buf: Buffer, offset: number, _options: ParserOptions): Result<FeatureExtAckToken> {
   let fedAuth: Buffer | undefined;
   let utf8Support: boolean | undefined;
+  let vectorSupport: Buffer | undefined;
   let columnEncryptionVersion: number | undefined;
 
   while (true) {
@@ -23,7 +25,7 @@ function featureExtAckParser(buf: Buffer, offset: number, _options: ParserOption
     ({ value: featureId, offset } = readUInt8(buf, offset));
 
     if (featureId === FEATURE_ID.TERMINATOR) {
-      return new Result(new FeatureExtAckToken(fedAuth, utf8Support, columnEncryptionVersion), offset);
+      return new Result(new FeatureExtAckToken(fedAuth, utf8Support, vectorSupport, columnEncryptionVersion), offset);
     }
 
     let featureAckDataLen;
@@ -42,6 +44,12 @@ function featureExtAckParser(buf: Buffer, offset: number, _options: ParserOption
         break;
       case FEATURE_ID.UTF8_SUPPORT:
         utf8Support = !!featureData[0];
+        break;
+      case FEATURE_ID.VECTOR_SUPPORT:
+        // The single data byte is the VECTORSUPPORT version chosen by the
+        // server. Whether it is one the client requested is decided by the
+        // Login7TokenHandler.
+        vectorSupport = featureData;
         break;
       case FEATURE_ID.COLUMNENCRYPTION:
         // The version is followed by the enclave type if the server is

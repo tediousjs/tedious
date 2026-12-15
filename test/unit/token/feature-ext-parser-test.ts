@@ -59,6 +59,48 @@ describe('Feature Ext Parser', () => {
     assert.isTrue((await parser.next()).done);
   });
 
+  it('should parse vector support token', async function() {
+    const buffer = new WritableTrackingBuffer();
+
+    buffer.writeUInt8(0xAE); // FEATUREEXTACK token header
+    buffer.writeUInt8(0x0A); // UTF8_SUPPORT feature id
+    buffer.writeUInt32LE(1); // datalen
+    buffer.writeUInt8(0x01); // supported
+    buffer.writeUInt8(0x0E); // VECTORSUPPORT feature id
+    buffer.writeUInt32LE(1); // datalen
+    buffer.writeUInt8(0x02); // version
+
+    buffer.writeUInt8(0xFF); // TERMINATOR
+
+    const parser = StreamParser.parseTokens([buffer.data], options);
+    const result = await parser.next();
+    assert.isFalse(result.done);
+    const token = result.value;
+
+    assert.instanceOf(token, FeatureExtAckToken);
+    assert.deepEqual(token.vectorSupport, Buffer.from([0x02]));
+    assert.strictEqual(token.utf8Support, true);
+    assert.isUndefined(token.fedAuth);
+
+    assert.isTrue((await parser.next()).done);
+  });
+
+  it('should leave vector support undefined if not acknowledged', async function() {
+    const buffer = new WritableTrackingBuffer();
+
+    buffer.writeUInt8(0xAE); // FEATUREEXTACK token header
+    buffer.writeUInt8(0x0A); // UTF8_SUPPORT feature id
+    buffer.writeUInt32LE(1); // datalen
+    buffer.writeUInt8(0x01); // supported
+    buffer.writeUInt8(0xFF); // TERMINATOR
+
+    const parser = StreamParser.parseTokens([buffer.data], options);
+    const token = (await parser.next()).value;
+
+    assert.instanceOf(token, FeatureExtAckToken);
+    assert.isUndefined(token.vectorSupport);
+  });
+
   it('should parse the acknowledgement of column encryption', async function() {
     const buffer = new WritableTrackingBuffer();
 
@@ -77,6 +119,7 @@ describe('Feature Ext Parser', () => {
     assert.instanceOf(token, FeatureExtAckToken);
     assert.strictEqual(token.columnEncryptionVersion, 1);
     assert.isUndefined(token.utf8Support);
+    assert.isUndefined(token.vectorSupport);
     assert.isUndefined(token.fedAuth);
 
     assert.isTrue((await parser.next()).done);
@@ -100,6 +143,27 @@ describe('Feature Ext Parser', () => {
 
     assert.instanceOf(token, FeatureExtAckToken);
     assert.strictEqual(token.columnEncryptionVersion, 1);
+  });
+
+  it('should parse the acknowledgement of column encryption along with vector support', async function() {
+    const buffer = new WritableTrackingBuffer();
+
+    buffer.writeUInt8(0xAE); // FEATUREEXTACK token header
+    buffer.writeUInt8(0x04); // COLUMNENCRYPTION feature id
+    buffer.writeUInt32LE(1); // datalen
+    buffer.writeUInt8(0x01); // version
+    buffer.writeUInt8(0x0E); // VECTORSUPPORT feature id
+    buffer.writeUInt32LE(1); // datalen
+    buffer.writeUInt8(0x01); // version
+
+    buffer.writeUInt8(0xFF); // TERMINATOR
+
+    const parser = StreamParser.parseTokens([buffer.data], options);
+    const token = (await parser.next()).value;
+
+    assert.instanceOf(token, FeatureExtAckToken);
+    assert.strictEqual(token.columnEncryptionVersion, 1);
+    assert.deepEqual(token.vectorSupport, Buffer.from([0x01]));
   });
 
   it('should not report column encryption if it was not acknowledged', async function() {
