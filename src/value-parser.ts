@@ -1,6 +1,7 @@
 import Parser, { type ParserOptions } from './token/stream-parser';
 import { type Metadata, readCollation } from './metadata-parser';
-import { TYPE } from './data-type';
+import { type Collation } from './collation';
+import { type DataType, TYPE } from './data-type';
 import { decodeVector } from './data-types/vector';
 
 import iconv from 'iconv-lite';
@@ -460,17 +461,103 @@ function readNumeric(buf: Buffer, offset: number, dataLength: number, _precision
   return new Result((value * sign) / Math.pow(10, scale), offset);
 }
 
+interface VariantProperties {
+  precision?: number;
+  scale?: number;
+  collation?: Collation;
+}
+
 function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLength: number): Result<unknown> {
+  // The value must end exactly where its length prefix says it does,
+  // otherwise the parser would get out of sync with the data stream.
+  const end = offset + dataLength;
+  if (buf.length < end) {
+    throw new NotEnoughDataError(end);
+  }
+
   let baseType;
   ({ value: baseType, offset } = readUInt8(buf, offset));
 
   const type = TYPE[baseType];
+  if (type === undefined) {
+    throw new Error(`Invalid sql_variant value: unsupported base type 0x${baseType.toString(16)}.`);
+  }
 
   let propBytes;
   ({ value: propBytes, offset } = readUInt8(buf, offset));
 
-  dataLength = dataLength - propBytes - 2;
+  const propsStart = offset;
+  if (propsStart + propBytes > end) {
+    throw new Error(`Invalid sql_variant value: ${propBytes} property bytes exceed the data length of ${dataLength} bytes.`);
+  }
 
+  let props;
+  ({ value: props, offset } = readVariantProperties(buf, offset, type));
+
+  if (offset !== propsStart + propBytes) {
+    throw new Error(`Invalid sql_variant value: expected ${offset - propsStart} property bytes for base type ${type.name}, but got ${propBytes}.`);
+  }
+
+  const result = readVariantValue(buf, offset, end - offset, type, props, options);
+  if (result.offset !== end) {
+    throw new Error(`Invalid sql_variant value: the ${type.name} value does not match its data length of ${dataLength} bytes.`);
+  }
+
+  return result;
+}
+
+/**
+ * Reads the type-specific properties that precede a `sql_variant` value.
+ */
+function readVariantProperties(buf: Buffer, offset: number, type: DataType): Result<VariantProperties> {
+  switch (type.name) {
+    case 'Time':
+    case 'DateTime2':
+    case 'DateTimeOffset': {
+      let scale;
+      ({ value: scale, offset } = readUInt8(buf, offset));
+
+      return new Result({ scale }, offset);
+    }
+
+    case 'NumericN':
+    case 'DecimalN': {
+      let precision;
+      ({ value: precision, offset } = readUInt8(buf, offset));
+
+      let scale;
+      ({ value: scale, offset } = readUInt8(buf, offset));
+
+      return new Result({ precision, scale }, offset);
+    }
+
+    case 'VarBinary':
+    case 'Binary': {
+      // The maximum length of the original column, not needed to read the value.
+      ({ offset } = readUInt16LE(buf, offset));
+
+      return new Result({}, offset);
+    }
+
+    case 'VarChar':
+    case 'Char':
+    case 'NVarChar':
+    case 'NChar': {
+      // The maximum length of the original column, not needed to read the value.
+      ({ offset } = readUInt16LE(buf, offset));
+
+      let collation;
+      ({ value: collation, offset } = readCollation(buf, offset));
+
+      return new Result({ collation }, offset);
+    }
+
+    default:
+      return new Result({}, offset);
+  }
+}
+
+function readVariantValue(buf: Buffer, offset: number, dataLength: number, type: DataType, props: VariantProperties, options: ParserOptions): Result<unknown> {
   switch (type.name) {
     case 'UniqueIdentifier':
       return readUniqueIdentifier(buf, offset, options);
@@ -511,70 +598,33 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
     case 'Date':
       return readDate(buf, offset, options.useUTC);
 
-    case 'Time': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
+    case 'Time':
+      return readTime(buf, offset, dataLength, props.scale!, options.useUTC);
 
-      return readTime(buf, offset, dataLength, scale, options.useUTC);
-    }
+    case 'DateTime2':
+      return readDateTime2(buf, offset, dataLength, props.scale!, options.useUTC);
 
-    case 'DateTime2': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readDateTime2(buf, offset, dataLength, scale, options.useUTC);
-    }
-
-    case 'DateTimeOffset': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readDateTimeOffset(buf, offset, dataLength, scale);
-    }
+    case 'DateTimeOffset':
+      return readDateTimeOffset(buf, offset, dataLength, props.scale!);
 
     case 'VarBinary':
-    case 'Binary': {
-      // maxLength (unused?)
-      ({ offset } = readUInt16LE(buf, offset));
-
+    case 'Binary':
       return readBinary(buf, offset, dataLength);
-    }
 
     case 'NumericN':
-    case 'DecimalN': {
-      let precision;
-      ({ value: precision, offset } = readUInt8(buf, offset));
-
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readNumeric(buf, offset, dataLength, precision, scale);
-    }
+    case 'DecimalN':
+      return readNumeric(buf, offset, dataLength, props.precision!, props.scale!);
 
     case 'VarChar':
-    case 'Char': {
-      // maxLength (unused?)
-      ({ offset } = readUInt16LE(buf, offset));
-
-      let collation;
-      ({ value: collation, offset } = readCollation(buf, offset));
-
-      return readChars(buf, offset, dataLength, collation.codepage!);
-    }
+    case 'Char':
+      return readChars(buf, offset, dataLength, props.collation!.codepage!);
 
     case 'NVarChar':
-    case 'NChar': {
-      // maxLength (unused?)
-      ({ offset } = readUInt16LE(buf, offset));
-
-      // collation (unused?)
-      ({ offset } = readCollation(buf, offset));
-
+    case 'NChar':
       return readNChars(buf, offset, dataLength);
-    }
 
     default:
-      throw new Error('Invalid type!');
+      throw new Error(`Invalid sql_variant value: unsupported base type ${type.name}.`);
   }
 }
 
