@@ -139,11 +139,32 @@ jobs:
       fail-fast: false
 
     steps:
+    - name: Create SQL Server data volume
+      shell: powershell
+      run: |
+        # SQL Server cannot use system databases on volumes with sectors larger than 4 KB.
+        $diskpartScript = @"
+        create vdisk file="$env:RUNNER_TEMP\sql-data.vhdx" maximum=16384 type=expandable
+        select vdisk file="$env:RUNNER_TEMP\sql-data.vhdx"
+        attach vdisk
+        create partition primary
+        format fs=ntfs quick
+        assign letter=S
+        "@
+        $diskpartScript | Set-Content "$env:RUNNER_TEMP\sql-data-diskpart.txt"
+        diskpart /s "$env:RUNNER_TEMP\sql-data-diskpart.txt"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create SQL Server data volume" }
+        $disk = Get-Partition -DriveLetter S | Get-Disk
+        if ($disk.PhysicalSectorSize -gt 4096 -or $disk.LogicalSectorSize -gt 4096) {
+          throw "SQL Server data volume has unsupported sector sizes"
+        }
+
     - name: Install SQL Server ${{ matrix.mssql-version }}
       uses: tediousjs/setup-sqlserver@v4.1.1
       with:
         sqlserver-version: ${{ matrix.mssql-version }}
         install-updates: true
+        install-arguments: /INSTALLSQLDATADIR=S:\SQLData
 
     - uses: actions/checkout@v7.0.1
       with:
