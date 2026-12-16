@@ -402,7 +402,7 @@ describe('DateTime', function() {
 describe('date and time types', function() {
   describe('.writeValue', function() {
     it('throws for an invalid date', function() {
-      for (const type of [TYPES.Date, TYPES.DateTime, TYPES.DateTime2, TYPES.DateTimeOffset]) {
+      for (const type of [TYPES.Date, TYPES.DateTime, TYPES.DateTime2, TYPES.DateTimeOffset, TYPES.SmallDateTime]) {
         for (const opts of [optionsWithUTCTrue, optionsWithUTCFalse]) {
           assert.throws(() => {
             serialize(type, { value: new Date(NaN), scale: 7 }, opts);
@@ -1270,6 +1270,60 @@ describe('SmallDateTime', function() {
         const buffer = serialize(TYPES.SmallDateTime, { value }, optionsWithUTCFalse).data;
 
         assert.strictEqual(buffer.readUInt16LE(0), expectedNoOfDays);
+      }
+    });
+
+    it('counts days from 1900-01-01 across calendar edge cases', function() {
+      for (const [year, month, day, expected] of [
+        [1900, 1, 1, 0],
+        [1900, 2, 28, 58],
+        [1900, 3, 1, 59],
+        [2000, 2, 29, 36583],
+        [2000, 3, 1, 36584],
+        [2079, 6, 6, 65535]
+      ]) {
+        for (const [value, opts] of [
+          [utcDate(year, month, day), optionsWithUTCTrue],
+          [localDate(year, month, day), optionsWithUTCFalse]
+        ] as [Date, InternalConnectionOptions][]) {
+          const buffer = serialize(TYPES.SmallDateTime, { value }, opts).data;
+          assert.strictEqual(buffer.readUInt16LE(0), expected, `${year}-${month}-${day} (useUTC: ${opts.useUTC})`);
+          assert.strictEqual(buffer.readUInt16LE(2), 0, `${year}-${month}-${day} minutes (useUTC: ${opts.useUTC})`);
+        }
+      }
+    });
+
+    it('counts days and minutes consistently across timezones', function() {
+      const previousTz = process.env.TZ;
+      try {
+        for (const tz of [
+          'UTC',
+          'Europe/Paris',
+          'Europe/Dublin',
+          'Asia/Kolkata',
+          'America/New_York',
+          'America/Sao_Paulo',
+          'Asia/Tokyo'
+        ]) {
+          process.env.TZ = tz;
+
+          for (const [value, expectedDays, expectedMinutes] of [
+            [new Date(1900, 0, 1, 0, 0, 0), 0, 0],
+            [new Date(2015, 5, 18, 23, 59, 59), 42171, 1439],
+            [new Date(2015, 5, 19, 0, 0, 0), 42172, 0],
+            [new Date(2079, 5, 6, 23, 59, 59), 65535, 1439]
+          ] as [Date, number, number][]) {
+            const buffer = serialize(TYPES.SmallDateTime, { value }, optionsWithUTCFalse).data;
+            assert.strictEqual(buffer.readUInt16LE(0), expectedDays, `${tz} ${value.toString()} days`);
+            assert.strictEqual(buffer.readUInt16LE(2), expectedMinutes, `${tz} ${value.toString()} minutes`);
+          }
+        }
+      } finally {
+        if (previousTz === undefined) {
+          delete process.env.TZ;
+        } else {
+          process.env.TZ = previousTz;
+        }
       }
     });
   });
