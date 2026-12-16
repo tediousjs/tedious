@@ -3458,7 +3458,7 @@ class Connection extends EventEmitter {
     const transaction = new Transaction(name, isolationLevel);
 
     if (this.config.options.tdsVersion < '7_2') {
-      return this.execSqlBatch(new Request('SET TRANSACTION ISOLATION LEVEL ' + (transaction.isolationLevelToTSQL()) + ';BEGIN TRAN ' + transaction.name, (err) => {
+      return this.execSqlBatch(new Request('SET TRANSACTION ISOLATION LEVEL ' + (transaction.isolationLevelToTSQL()) + ';BEGIN TRAN' + transactionNameToTSQL(transaction.name), (err) => {
         this.transactionDepth++;
         if (this.transactionDepth === 1) {
           this.inTransaction = true;
@@ -3486,7 +3486,7 @@ class Connection extends EventEmitter {
   commitTransaction(callback: CommitTransactionCallback, name = '') {
     const transaction = new Transaction(name);
     if (this.config.options.tdsVersion < '7_2') {
-      return this.execSqlBatch(new Request('COMMIT TRAN ' + transaction.name, (err) => {
+      return this.execSqlBatch(new Request('COMMIT TRAN' + transactionNameToTSQL(transaction.name), (err) => {
         this.transactionDepth--;
         if (this.transactionDepth === 0) {
           this.inTransaction = false;
@@ -3513,7 +3513,7 @@ class Connection extends EventEmitter {
   rollbackTransaction(callback: RollbackTransactionCallback, name = '') {
     const transaction = new Transaction(name);
     if (this.config.options.tdsVersion < '7_2') {
-      return this.execSqlBatch(new Request('ROLLBACK TRAN ' + transaction.name, (err) => {
+      return this.execSqlBatch(new Request('ROLLBACK TRAN' + transactionNameToTSQL(transaction.name), (err) => {
         this.transactionDepth--;
         if (this.transactionDepth === 0) {
           this.inTransaction = false;
@@ -3539,7 +3539,7 @@ class Connection extends EventEmitter {
   saveTransaction(callback: SaveTransactionCallback, name: string) {
     const transaction = new Transaction(name);
     if (this.config.options.tdsVersion < '7_2') {
-      return this.execSqlBatch(new Request('SAVE TRAN ' + transaction.name, (err) => {
+      return this.execSqlBatch(new Request('SAVE TRAN' + transactionNameToTSQL(transaction.name), (err) => {
         this.transactionDepth++;
         callback(err);
       }));
@@ -4173,6 +4173,15 @@ class Connection extends EventEmitter {
       ]);
     });
   }
+}
+
+/**
+ * Returns the T-SQL fragment used to reference a transaction or savepoint
+ * name in a SQL batch: an empty string for unnamed transactions, otherwise
+ * the name quoted as a delimited identifier, with any `]` doubled.
+ */
+function transactionNameToTSQL(name: string): string {
+  return name === '' ? '' : ' [' + name.replace(/]/g, ']]') + ']';
 }
 
 function isTransientError(error: AggregateError | ConnectionError): boolean {
