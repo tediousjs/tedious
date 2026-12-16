@@ -1508,6 +1508,22 @@ describe('Row Token Parser', function() {
       await assertRejects([0x05, 0x00, 0x00, 0x00, 0xAD, 0x00, 0x01, 0x02, 0x03], /expected 2 property bytes for base type Binary, but got 0/);
     });
 
+    it('rejects too few property bytes without reading past the value', async function() {
+      // NVarChar needs 7 property bytes. No data follows the value, so reading
+      // the properties anyway would wait for more data instead of failing.
+      const parser = Parser.parseTokens([Buffer.from([0xD1, 0x02, 0x00, 0x00, 0x00, 0xE7, 0x00])], options, colMetadata);
+
+      let error;
+      try {
+        await parser.next();
+      } catch (err) {
+        error = err;
+      }
+
+      assert.instanceOf(error, Error);
+      assert.match((error as Error).message, /expected 7 property bytes for base type NVarChar, but got 0/);
+    });
+
     it('rejects property bytes on a base type without properties', async function() {
       await assertRejects([0x07, 0x00, 0x00, 0x00, 0x38, 0x01, 0x00, 0x2A, 0x00, 0x00, 0x00], /expected 0 property bytes for base type Int, but got 1/);
     });

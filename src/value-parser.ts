@@ -490,17 +490,12 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
   let propBytes;
   ({ value: propBytes, offset } = readUInt8(buf, offset));
 
-  const propsStart = offset;
-  if (propsStart + propBytes > end) {
+  if (offset + propBytes > end) {
     throw new Error(`Invalid sql_variant value: ${propBytes} property bytes exceed the data length of ${dataLength} bytes.`);
   }
 
   let props;
-  ({ value: props, offset } = readVariantProperties(buf, offset, type));
-
-  if (offset !== propsStart + propBytes) {
-    throw new Error(`Invalid sql_variant value: expected ${offset - propsStart} property bytes for base type ${type.name}, but got ${propBytes}.`);
-  }
+  ({ value: props, offset } = readVariantProperties(buf, offset, type, propBytes));
 
   const result = readVariantValue(buf, offset, end - offset, type, props, options);
   if (result.offset !== end) {
@@ -513,11 +508,19 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
 /**
  * Reads the type-specific properties that precede a `sql_variant` value.
  */
-function readVariantProperties(buf: Buffer, offset: number, type: DataType): Result<VariantProperties> {
+function readVariantProperties(buf: Buffer, offset: number, type: DataType, propBytes: number): Result<VariantProperties> {
+  const unexpectedPropBytes = (expected: number) => {
+    return new Error(`Invalid sql_variant value: expected ${expected} property bytes for base type ${type.name}, but got ${propBytes}.`);
+  };
+
   switch (type.name) {
     case 'Time':
     case 'DateTime2':
     case 'DateTimeOffset': {
+      if (propBytes !== 1) {
+        throw unexpectedPropBytes(1);
+      }
+
       let scale;
       ({ value: scale, offset } = readUInt8(buf, offset));
 
@@ -526,6 +529,10 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType): Res
 
     case 'NumericN':
     case 'DecimalN': {
+      if (propBytes !== 2) {
+        throw unexpectedPropBytes(2);
+      }
+
       let precision;
       ({ value: precision, offset } = readUInt8(buf, offset));
 
@@ -537,6 +544,10 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType): Res
 
     case 'VarBinary':
     case 'Binary': {
+      if (propBytes !== 2) {
+        throw unexpectedPropBytes(2);
+      }
+
       // The maximum length of the original column, not needed to read the value.
       ({ offset } = readUInt16LE(buf, offset));
 
@@ -547,6 +558,10 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType): Res
     case 'Char':
     case 'NVarChar':
     case 'NChar': {
+      if (propBytes !== 7) {
+        throw unexpectedPropBytes(7);
+      }
+
       // The maximum length of the original column, not needed to read the value.
       ({ offset } = readUInt16LE(buf, offset));
 
@@ -557,6 +572,10 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType): Res
     }
 
     default:
+      if (propBytes !== 0) {
+        throw unexpectedPropBytes(0);
+      }
+
       return new Result({}, offset);
   }
 }
