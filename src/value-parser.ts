@@ -1,10 +1,10 @@
 import Parser, { type ParserOptions } from './token/stream-parser';
 import { type Metadata, readCollation } from './metadata-parser';
-import { TYPE } from './data-type';
+import { type Collation, type Encoding } from './collation';
+import { type DataType, TYPE } from './data-type';
 import { decodeVector } from './data-types/vector';
 
 import { decode } from './text-encoding';
-import { type Encoding } from './collation';
 import { bufferToLowerCaseGuid, bufferToUpperCaseGuid } from './guid-parser';
 import { NotEnoughDataError, Result, readBigInt64LE, readBigUInt64LE, readDoubleLE, readFloatLE, readInt16LE, readInt32LE, readUInt16LE, readUInt32LE, readUInt8, readUInt24LE, readUInt40LE, readUNumeric64LE, readUNumeric96LE, readUNumeric128LE } from './token/helpers';
 
@@ -386,6 +386,10 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
         return new Result(null, offset);
       }
 
+      if (dataLength > VARIANT_MAX_LENGTH) {
+        throw new Error(`Invalid sql_variant value: data length of ${dataLength} bytes exceeds the maximum length of ${VARIANT_MAX_LENGTH} bytes.`);
+      }
+
       return readVariant(buf, offset, options, dataLength);
     }
 
@@ -460,17 +464,124 @@ function readNumeric(buf: Buffer, offset: number, dataLength: number, _precision
   return new Result((value * sign) / Math.pow(10, scale), offset);
 }
 
+// The maximum length of a `sql_variant` value, including its base type and
+// properties.
+const VARIANT_MAX_LENGTH = 8016;
+
+interface VariantProperties {
+  precision?: number;
+  scale?: number;
+  collation?: Collation;
+}
+
 function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLength: number): Result<unknown> {
+  // Every value starts with its base type and property byte count.
+  if (dataLength < 2) {
+    throw new Error(`Invalid sql_variant value: data length of ${dataLength} bytes is too short.`);
+  }
+
+  // The value must end exactly where its length prefix says it does,
+  // otherwise the parser would get out of sync with the data stream.
+  const end = offset + dataLength;
+
   let baseType;
   ({ value: baseType, offset } = readUInt8(buf, offset));
 
   const type = TYPE[baseType];
+  if (type === undefined) {
+    throw new Error(`Invalid sql_variant value: unsupported base type 0x${baseType.toString(16)}.`);
+  }
 
   let propBytes;
   ({ value: propBytes, offset } = readUInt8(buf, offset));
 
-  dataLength = dataLength - propBytes - 2;
+  if (offset + propBytes > end) {
+    throw new Error(`Invalid sql_variant value: ${propBytes} property bytes exceed the data length of ${dataLength} bytes.`);
+  }
 
+  let props;
+  ({ value: props, offset } = readVariantProperties(buf, offset, type, propBytes));
+
+  const result = readVariantValue(buf, offset, end - offset, type, props, options);
+  if (result.offset !== end) {
+    throw new Error(`Invalid sql_variant value: the ${type.name} value does not match its data length of ${dataLength} bytes.`);
+  }
+
+  return result;
+}
+
+/**
+ * Reads the type-specific properties that precede a `sql_variant` value.
+ */
+function readVariantProperties(buf: Buffer, offset: number, type: DataType, propBytes: number): Result<VariantProperties> {
+  switch (type.name) {
+    case 'Time':
+    case 'DateTime2':
+    case 'DateTimeOffset': {
+      if (propBytes !== 1) {
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 1 expected for base type ${type.name}.`);
+      }
+
+      let scale;
+      ({ value: scale, offset } = readUInt8(buf, offset));
+
+      return new Result({ scale }, offset);
+    }
+
+    case 'NumericN':
+    case 'DecimalN': {
+      if (propBytes !== 2) {
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 2 expected for base type ${type.name}.`);
+      }
+
+      let precision;
+      ({ value: precision, offset } = readUInt8(buf, offset));
+
+      let scale;
+      ({ value: scale, offset } = readUInt8(buf, offset));
+
+      return new Result({ precision, scale }, offset);
+    }
+
+    case 'VarBinary':
+    case 'Binary': {
+      if (propBytes !== 2) {
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 2 expected for base type ${type.name}.`);
+      }
+
+      // The maximum length of the original column, not needed to read the value.
+      ({ offset } = readUInt16LE(buf, offset));
+
+      return new Result({}, offset);
+    }
+
+    case 'VarChar':
+    case 'Char':
+    case 'NVarChar':
+    case 'NChar': {
+      if (propBytes !== 7) {
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 7 expected for base type ${type.name}.`);
+      }
+
+      // The maximum length of the original column, not needed to read the value.
+      ({ offset } = readUInt16LE(buf, offset));
+
+      let collation;
+      ({ value: collation, offset } = readCollation(buf, offset));
+
+      return new Result({ collation }, offset);
+    }
+
+    default:
+      if (propBytes !== 0) {
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 0 expected for base type ${type.name}.`);
+      }
+
+      return new Result({}, offset);
+  }
+}
+
+function readVariantValue(buf: Buffer, offset: number, dataLength: number, type: DataType, props: VariantProperties, options: ParserOptions): Result<unknown> {
   switch (type.name) {
     case 'UniqueIdentifier':
       return readUniqueIdentifier(buf, offset, options);
@@ -511,70 +622,33 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
     case 'Date':
       return readDate(buf, offset, options.useUTC);
 
-    case 'Time': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
+    case 'Time':
+      return readTime(buf, offset, dataLength, props.scale!, options.useUTC);
 
-      return readTime(buf, offset, dataLength, scale, options.useUTC);
-    }
+    case 'DateTime2':
+      return readDateTime2(buf, offset, dataLength, props.scale!, options.useUTC);
 
-    case 'DateTime2': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readDateTime2(buf, offset, dataLength, scale, options.useUTC);
-    }
-
-    case 'DateTimeOffset': {
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readDateTimeOffset(buf, offset, dataLength, scale);
-    }
+    case 'DateTimeOffset':
+      return readDateTimeOffset(buf, offset, dataLength, props.scale!);
 
     case 'VarBinary':
-    case 'Binary': {
-      // maxLength (unused?)
-      ({ offset } = readUInt16LE(buf, offset));
-
+    case 'Binary':
       return readBinary(buf, offset, dataLength);
-    }
 
     case 'NumericN':
-    case 'DecimalN': {
-      let precision;
-      ({ value: precision, offset } = readUInt8(buf, offset));
-
-      let scale;
-      ({ value: scale, offset } = readUInt8(buf, offset));
-
-      return readNumeric(buf, offset, dataLength, precision, scale);
-    }
+    case 'DecimalN':
+      return readNumeric(buf, offset, dataLength, props.precision!, props.scale!);
 
     case 'VarChar':
-    case 'Char': {
-      // maxLength (unused?)
-      ({ offset } = readUInt16LE(buf, offset));
-
-      let collation;
-      ({ value: collation, offset } = readCollation(buf, offset));
-
-      return readChars(buf, offset, dataLength, collation.codepage);
-    }
+    case 'Char':
+      return readChars(buf, offset, dataLength, props.collation!.codepage);
 
     case 'NVarChar':
-    case 'NChar': {
-      // maxLength (unused?)
-      ({ offset } = readUInt16LE(buf, offset));
-
-      // collation (unused?)
-      ({ offset } = readCollation(buf, offset));
-
+    case 'NChar':
       return readNChars(buf, offset, dataLength);
-    }
 
     default:
-      throw new Error('Invalid type!');
+      throw new Error(`Invalid sql_variant value: unsupported base type ${type.name}.`);
   }
 }
 
