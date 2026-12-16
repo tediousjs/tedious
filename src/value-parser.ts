@@ -387,6 +387,10 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
         return new Result(null, offset);
       }
 
+      if (dataLength > metadata.dataLength!) {
+        throw new Error(`Invalid sql_variant value: data length of ${dataLength} bytes exceeds the maximum length of ${metadata.dataLength} bytes.`);
+      }
+
       return readVariant(buf, offset, options, dataLength);
     }
 

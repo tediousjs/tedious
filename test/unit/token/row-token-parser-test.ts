@@ -1512,6 +1512,10 @@ describe('Row Token Parser', function() {
       await assertRejects([0x07, 0x00, 0x00, 0x00, 0x38, 0x01, 0x00, 0x2A, 0x00, 0x00, 0x00], /expected 0 property bytes for base type Int, but got 1/);
     });
 
+    it('rejects a data length that exceeds the column\'s maximum length', async function() {
+      await assertRejects([0xF0, 0xFF, 0xFF, 0xFF, 0x38, 0x00, 0x01, 0x00, 0x00, 0x00], /exceeds the maximum length of 8016 bytes/);
+    });
+
     it('rejects an unsupported base type', async function() {
       await assertRejects([0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], /unsupported base type 0x0/);
     });
