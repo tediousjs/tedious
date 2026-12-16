@@ -509,16 +509,12 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
  * Reads the type-specific properties that precede a `sql_variant` value.
  */
 function readVariantProperties(buf: Buffer, offset: number, type: DataType, propBytes: number): Result<VariantProperties> {
-  const unexpectedPropBytes = (expected: number) => {
-    return new Error(`Invalid sql_variant value: expected ${expected} property bytes for base type ${type.name}, but got ${propBytes}.`);
-  };
-
   switch (type.name) {
     case 'Time':
     case 'DateTime2':
     case 'DateTimeOffset': {
       if (propBytes !== 1) {
-        throw unexpectedPropBytes(1);
+        throw new Error(`Invalid sql_variant value: expected 1 property bytes for base type ${type.name}, but got ${propBytes}.`);
       }
 
       let scale;
@@ -530,7 +526,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
     case 'NumericN':
     case 'DecimalN': {
       if (propBytes !== 2) {
-        throw unexpectedPropBytes(2);
+        throw new Error(`Invalid sql_variant value: expected 2 property bytes for base type ${type.name}, but got ${propBytes}.`);
       }
 
       let precision;
@@ -545,7 +541,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
     case 'VarBinary':
     case 'Binary': {
       if (propBytes !== 2) {
-        throw unexpectedPropBytes(2);
+        throw new Error(`Invalid sql_variant value: expected 2 property bytes for base type ${type.name}, but got ${propBytes}.`);
       }
 
       // The maximum length of the original column, not needed to read the value.
@@ -559,7 +555,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
     case 'NVarChar':
     case 'NChar': {
       if (propBytes !== 7) {
-        throw unexpectedPropBytes(7);
+        throw new Error(`Invalid sql_variant value: expected 7 property bytes for base type ${type.name}, but got ${propBytes}.`);
       }
 
       // The maximum length of the original column, not needed to read the value.
@@ -573,7 +569,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
 
     default:
       if (propBytes !== 0) {
-        throw unexpectedPropBytes(0);
+        throw new Error(`Invalid sql_variant value: expected 0 property bytes for base type ${type.name}, but got ${propBytes}.`);
       }
 
       return new Result({}, offset);
