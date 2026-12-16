@@ -95,6 +95,23 @@ validation in this mode. See the
 ## Documentation
 More documentation and code samples are available at [tediousjs.github.io/tedious/](https://tediousjs.github.io/tedious/)
 
+### Token acquisition cancellation
+
+Federated login passes its login `AbortSignal` to `TokenCredential.getToken`
+through `options.abortSignal`. Calling `connection.close()`, reaching
+`options.connectTimeout`, or losing the login socket aborts that signal.
+This applies to an explicit `token-credential` and to credentials constructed
+by the built-in Azure authentication methods.
+
+Cancellation is cooperative: a provider that ignores the signal may continue
+its own work. Tedious stops waiting for that work, cleans up the login socket,
+and does not send late token results after cancellation. Late provider
+rejections remain observed. Credential caching and renewal remain provider-owned;
+new physical connections invoke their configured credential again. When sharing
+a credential, ensure its cancellation behavior does not cancel other callers'
+token acquisitions. Established SQL sessions are not periodically reauthenticated
+when their login token expires.
+
 ### Authentication deprecation
 
 `azure-active-directory-password` authentication is deprecated and will be removed in a future version.
