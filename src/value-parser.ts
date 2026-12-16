@@ -387,8 +387,8 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
         return new Result(null, offset);
       }
 
-      if (dataLength > metadata.dataLength!) {
-        throw new Error(`Invalid sql_variant value: data length of ${dataLength} bytes exceeds the maximum length of ${metadata.dataLength} bytes.`);
+      if (dataLength > VARIANT_MAX_LENGTH) {
+        throw new Error(`Invalid sql_variant value: data length of ${dataLength} bytes exceeds the maximum length of ${VARIANT_MAX_LENGTH} bytes.`);
       }
 
       return readVariant(buf, offset, options, dataLength);
@@ -465,6 +465,10 @@ function readNumeric(buf: Buffer, offset: number, dataLength: number, _precision
   return new Result((value * sign) / Math.pow(10, scale), offset);
 }
 
+// The maximum length of a `sql_variant` value, including its base type and
+// properties.
+const VARIANT_MAX_LENGTH = 8016;
+
 interface VariantProperties {
   precision?: number;
   scale?: number;
@@ -472,12 +476,14 @@ interface VariantProperties {
 }
 
 function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLength: number): Result<unknown> {
+  // Every value starts with its base type and property byte count.
+  if (dataLength < 2) {
+    throw new Error(`Invalid sql_variant value: data length of ${dataLength} bytes is too short.`);
+  }
+
   // The value must end exactly where its length prefix says it does,
   // otherwise the parser would get out of sync with the data stream.
   const end = offset + dataLength;
-  if (buf.length < end) {
-    throw new NotEnoughDataError(end);
-  }
 
   let baseType;
   ({ value: baseType, offset } = readUInt8(buf, offset));
@@ -514,7 +520,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
     case 'DateTime2':
     case 'DateTimeOffset': {
       if (propBytes !== 1) {
-        throw new Error(`Invalid sql_variant value: expected 1 property bytes for base type ${type.name}, but got ${propBytes}.`);
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 1 expected for base type ${type.name}.`);
       }
 
       let scale;
@@ -526,7 +532,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
     case 'NumericN':
     case 'DecimalN': {
       if (propBytes !== 2) {
-        throw new Error(`Invalid sql_variant value: expected 2 property bytes for base type ${type.name}, but got ${propBytes}.`);
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 2 expected for base type ${type.name}.`);
       }
 
       let precision;
@@ -541,7 +547,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
     case 'VarBinary':
     case 'Binary': {
       if (propBytes !== 2) {
-        throw new Error(`Invalid sql_variant value: expected 2 property bytes for base type ${type.name}, but got ${propBytes}.`);
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 2 expected for base type ${type.name}.`);
       }
 
       // The maximum length of the original column, not needed to read the value.
@@ -555,7 +561,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
     case 'NVarChar':
     case 'NChar': {
       if (propBytes !== 7) {
-        throw new Error(`Invalid sql_variant value: expected 7 property bytes for base type ${type.name}, but got ${propBytes}.`);
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 7 expected for base type ${type.name}.`);
       }
 
       // The maximum length of the original column, not needed to read the value.
@@ -569,7 +575,7 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
 
     default:
       if (propBytes !== 0) {
-        throw new Error(`Invalid sql_variant value: expected 0 property bytes for base type ${type.name}, but got ${propBytes}.`);
+        throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 0 expected for base type ${type.name}.`);
       }
 
       return new Result({}, offset);

@@ -1495,7 +1495,7 @@ describe('Row Token Parser', function() {
     });
 
     it('rejects a data length that is longer than the value', async function() {
-      // TinyInt with a declared length of 7 bytes, but only 1 byte of value.
+      // TinyInt with a declared length of 7 bytes, which leaves 5 bytes for its 1 byte value.
       await assertRejects([0x07, 0x00, 0x00, 0x00, 0x30, 0x00, 0x05, 0x2A, 0x00, 0x00, 0x00], /does not match its data length/);
     });
 
@@ -1505,7 +1505,7 @@ describe('Row Token Parser', function() {
     });
 
     it('rejects an unexpected number of property bytes', async function() {
-      await assertRejects([0x05, 0x00, 0x00, 0x00, 0xAD, 0x00, 0x01, 0x02, 0x03], /expected 2 property bytes for base type Binary, but got 0/);
+      await assertRejects([0x05, 0x00, 0x00, 0x00, 0xAD, 0x00, 0x01, 0x02, 0x03], /property byte count of 0 does not match the 2 expected for base type Binary/);
     });
 
     it('rejects too few property bytes without reading past the value', async function() {
@@ -1521,35 +1521,39 @@ describe('Row Token Parser', function() {
       }
 
       assert.instanceOf(error, Error);
-      assert.match((error as Error).message, /expected 7 property bytes for base type NVarChar, but got 0/);
+      assert.match((error as Error).message, /property byte count of 0 does not match the 7 expected for base type NVarChar/);
     });
 
     it('rejects property bytes on a base type without properties', async function() {
-      await assertRejects([0x07, 0x00, 0x00, 0x00, 0x38, 0x01, 0x00, 0x2A, 0x00, 0x00, 0x00], /expected 0 property bytes for base type Int, but got 1/);
+      await assertRejects([0x07, 0x00, 0x00, 0x00, 0x38, 0x01, 0x00, 0x2A, 0x00, 0x00, 0x00], /property byte count of 1 does not match the 0 expected for base type Int/);
     });
 
-    it('rejects a data length that exceeds the column\'s maximum length', async function() {
+    it('rejects a data length that exceeds the maximum length', async function() {
       await assertRejects([0xF0, 0xFF, 0xFF, 0xFF, 0x38, 0x00, 0x01, 0x00, 0x00, 0x00], /exceeds the maximum length of 8016 bytes/);
     });
 
-    it('rejects an unsupported base type', async function() {
-      await assertRejects([0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], /unsupported base type 0x0/);
+    it('rejects a property byte count that does not match the base type (Decimal)', async function() {
+      await assertRejects([0x08, 0x00, 0x00, 0x00, 0x6A, 0x01, 0x05, 0x01, 0x0F, 0x00, 0x00, 0x00], /property byte count of 1 does not match the 2 expected for base type DecimalN/);
     });
-  });
 
-  describe('parsing a `sql_variant` value with a negative data length', function() {
-    const colMetadata: ColumnMetadata[] = [{
-      colName: 'col0',
-      userType: 0,
-      flags: 0,
-      precision: undefined,
-      scale: undefined,
-      dataLength: 8016,
-      schema: undefined,
-      udtInfo: undefined,
-      type: dataTypeByName.Variant,
-      collation: undefined
-    }];
+    it('rejects a property byte count that does not match the base type (DateTime2)', async function() {
+      await assertRejects([0x0B, 0x00, 0x00, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x24, 0x0B], /property byte count of 0 does not match the 1 expected for base type DateTime2/);
+    });
+
+    it('rejects a data length too short for the base type and property byte count', async function() {
+      await assertRejects([0x01, 0x00, 0x00, 0x00, 0x38], /data length of 1 bytes is too short/);
+    });
+
+    it('waits until the whole value has been received', async function() {
+      // Int value, split so that the base type and property count arrive
+      // before the value.
+      const chunks = [[0xD1, 0x06, 0x00, 0x00, 0x00, 0x38, 0x00], [0x2A, 0x00], [0x00, 0x00, ...done]];
+      const parser = Parser.parseTokens(chunks.map((chunk) => Buffer.from(chunk)), options, colMetadata);
+      const result = await parser.next();
+      assert.isFalse(result.done);
+      assert.instanceOf(result.value, RowToken);
+      assert.strictEqual((result.value as RowToken).columns[0].value, 42);
+    });
 
     // The total data length is smaller than the property bytes plus the
     // 2 byte header, which would result in a negative value length.
@@ -1560,8 +1564,8 @@ describe('Row Token Parser', function() {
     ];
 
     for (const [name, bytes] of cases) {
-      it(`throws an error (${name})`, async function() {
-        const buffer = Buffer.from([0xD1, 0x01, 0x00, 0x00, 0x00, ...bytes, 0xFD, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+      it(`rejects more property bytes than fit in the data length (${name})`, async function() {
+        const buffer = Buffer.from([0xD1, 0x03, 0x00, 0x00, 0x00, ...bytes, ...done]);
 
         const parser = Parser.parseTokens([buffer], options, colMetadata);
 
@@ -1582,5 +1586,9 @@ describe('Row Token Parser', function() {
         assert.match((error as Error).message, /property bytes exceed the data length/);
       });
     }
+
+    it('rejects an unsupported base type', async function() {
+      await assertRejects([0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], /unsupported base type 0x0/);
+    });
   });
 });
