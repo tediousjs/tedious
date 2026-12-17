@@ -31,8 +31,8 @@ const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveSc
     }
 
     buffer.writeUInt8(timeLength(parameter.scale) + 5);
-    writeTimeOfDay(buffer, value, parameter.scale!, true);
-    buffer.writeUInt24LE(daysSinceYearOne(value, true));
+    const dayOffset = writeTimeOfDay(buffer, value, parameter.scale!, true);
+    buffer.writeUInt24LE(daysSinceYearOne(value, true) + dayOffset);
     buffer.writeInt16LE(-value.getTimezoneOffset());
   },
 

@@ -448,6 +448,14 @@ describe('DateTime2', function() {
         assert.deepEqual(buffer, expectedBuffer);
       }
     });
+
+    it('carries into the next day when rounding reaches midnight', function() {
+      // 23:59:59.600 at scale 0 rounds up to 24:00:00, which is not a
+      // valid time of day; it must become 00:00:00 on the following day.
+      const value = new Date(2015, 5, 18, 23, 59, 59, 600);
+      const buffer = serialize(TYPES.DateTime2, { value, scale: 0 }, optionsWithUTCFalse).data;
+      assert.deepEqual(buffer, Buffer.from('000000173a0b', 'hex'));
+    });
   });
 
   describe('.writeTypeInfo', function() {
@@ -513,6 +521,17 @@ describe('DateTimeOffset', function() {
       const parameterValue = { value, scale: 0 };
       const buffer = serialize(TYPES.DateTimeOffset, parameterValue, optionsWithUTCTrue).data;
       assert.deepEqual(buffer, expected);
+    });
+
+    it('carries into the next day when rounding reaches midnight', function() {
+      const value = new Date(Date.UTC(2014, 1, 14, 23, 59, 59, 600));
+      const nextDay = new Date(Date.UTC(2014, 1, 15, 0, 0, 0));
+      const buffer = serialize(TYPES.DateTimeOffset, { value, scale: 0 }, optionsWithUTCTrue).data;
+      const expected = serialize(TYPES.DateTimeOffset, { value: nextDay, scale: 0 }, optionsWithUTCTrue).data;
+      // The offset suffix depends on the local timezone of the instant,
+      // so only compare the time and date parts.
+      assert.deepEqual(buffer.slice(0, 6), expected.slice(0, 6));
+      assert.deepEqual(buffer.slice(0, 3), Buffer.from([0x00, 0x00, 0x00]));
     });
   });
 
@@ -1518,6 +1537,21 @@ describe('Time', function() {
         const buffer = serialize(type, parameter, optionsWithUTCFalse).data;
         assert.deepEqual(buffer, expectedBuffer);
       }
+    });
+
+    it('clamps to the last interval of the day when rounding reaches midnight', function() {
+      // A `time` has no date to carry into, so 23:59:59.600 at scale 0
+      // stays 23:59:59 instead of becoming the invalid 24:00:00.
+      const value = new Date(2017, 6, 29, 23, 59, 59, 600);
+      const buffer = serialize(TYPES.Time, { value, scale: 0 }, optionsWithUTCFalse).data;
+      assert.deepEqual(buffer, Buffer.from('7f5101', 'hex'));
+    });
+
+    it('clamps at scale 7 when the nanosecond delta rounds up to midnight', function() {
+      const value = new Date(2017, 6, 29, 23, 59, 59, 999) as Date & { nanosecondDelta: number };
+      value.nanosecondDelta = 0.00099996;
+      const buffer = serialize(TYPES.Time, { value, scale: 7 }, optionsWithUTCFalse).data;
+      assert.deepEqual(buffer, Buffer.from('ffbf692ac9', 'hex'));
     });
   });
 
