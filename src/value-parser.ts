@@ -564,11 +564,11 @@ function readVariantProperties(buf: Buffer, offset: number, type: DataType, prop
         throw new Error(`Invalid sql_variant value: property byte count of ${propBytes} does not match the 7 expected for base type ${type.name}.`);
       }
 
-      // The maximum length of the original column, not needed to read the value.
-      ({ offset } = readUInt16LE(buf, offset));
-
       let collation;
       ({ value: collation, offset } = readCollation(buf, offset));
+
+      // The maximum length of the original column, not needed to read the value.
+      ({ offset } = readUInt16LE(buf, offset));
 
       return new Result({ collation }, offset);
     }
