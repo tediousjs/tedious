@@ -1437,4 +1437,200 @@ describe('Row Token Parser', function() {
     assert.strictEqual(token.columns[0].value, null);
     assert.isTrue((await parser.next()).done);
   });
+
+  describe('parsing a `sql_variant` value', function() {
+    const colMetadata: ColumnMetadata[] = [{
+      colName: 'col0',
+      userType: 0,
+      flags: 0,
+      precision: undefined,
+      scale: undefined,
+      dataLength: 8016,
+      schema: undefined,
+      udtInfo: undefined,
+      type: dataTypeByName.Variant,
+      collation: undefined
+    }];
+
+    const done = [0xFD, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    async function parseVariant(bytes: number[]) {
+      const parser = Parser.parseTokens([Buffer.from([0xD1, ...bytes, ...done])], options, colMetadata);
+      const result = await parser.next();
+      assert.isFalse(result.done);
+      assert.instanceOf(result.value, RowToken);
+      return (result.value as RowToken).columns[0].value;
+    }
+
+    async function assertRejects(bytes: number[], message: RegExp) {
+      let error;
+      try {
+        await parseVariant(bytes);
+      } catch (err) {
+        error = err;
+      }
+
+      assert.instanceOf(error, Error);
+      assert.match((error as Error).message, message);
+    }
+
+    it('parses an Int value', async function() {
+      assert.strictEqual(await parseVariant([0x06, 0x00, 0x00, 0x00, 0x38, 0x00, 0x2A, 0x00, 0x00, 0x00]), 42);
+    });
+
+    it('parses a VarChar value', async function() {
+      assert.strictEqual(await parseVariant([0x0B, 0x00, 0x00, 0x00, 0xA7, 0x07, 0x08, 0x00, 0x09, 0x04, 0xD0, 0x00, 0x34, 0x41, 0x42]), 'AB');
+    });
+
+    it('parses an NVarChar value', async function() {
+      assert.strictEqual(await parseVariant([0x0D, 0x00, 0x00, 0x00, 0xE7, 0x07, 0x08, 0x00, 0x09, 0x04, 0xD0, 0x00, 0x34, 0x41, 0x00, 0x42, 0x00]), 'AB');
+    });
+
+    it('parses a VarBinary value', async function() {
+      assert.deepEqual(await parseVariant([0x07, 0x00, 0x00, 0x00, 0xA5, 0x02, 0x08, 0x00, 0x01, 0x02, 0x03]), Buffer.from([0x01, 0x02, 0x03]));
+    });
+
+    it('parses a Decimal value', async function() {
+      assert.strictEqual(await parseVariant([0x09, 0x00, 0x00, 0x00, 0x6A, 0x02, 0x05, 0x01, 0x01, 0x0F, 0x00, 0x00, 0x00]), 1.5);
+    });
+
+    it('parses a Char value', async function() {
+      assert.strictEqual(await parseVariant([0x0B, 0x00, 0x00, 0x00, 0xAF, 0x07, 0x02, 0x00, 0x09, 0x04, 0xD0, 0x00, 0x34, 0x41, 0x42]), 'AB');
+    });
+
+    it('parses an NChar value', async function() {
+      assert.strictEqual(await parseVariant([0x0D, 0x00, 0x00, 0x00, 0xEF, 0x07, 0x04, 0x00, 0x09, 0x04, 0xD0, 0x00, 0x34, 0x41, 0x00, 0x42, 0x00]), 'AB');
+    });
+
+    it('parses a Time value', async function() {
+      // 1 second at scale 7.
+      const value = await parseVariant([0x08, 0x00, 0x00, 0x00, 0x29, 0x01, 0x07, 0x80, 0x96, 0x98, 0x00, 0x00]) as Date;
+      assert.instanceOf(value, Date);
+      assert.strictEqual(value.getHours(), 0);
+      assert.strictEqual(value.getMinutes(), 0);
+      assert.strictEqual(value.getSeconds(), 1);
+    });
+
+    it('parses a DateTime2 value', async function() {
+      // 2000-01-01 00:00:00 at scale 7.
+      const value = await parseVariant([0x0B, 0x00, 0x00, 0x00, 0x2A, 0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x24, 0x0B]) as Date;
+      assert.instanceOf(value, Date);
+      assert.strictEqual(value.getFullYear(), 2000);
+      assert.strictEqual(value.getMonth(), 0);
+      assert.strictEqual(value.getDate(), 1);
+    });
+
+    it('parses a DateTimeOffset value', async function() {
+      // 2000-01-01 00:00:00 UTC at scale 7, with an offset of 0 minutes.
+      const value = await parseVariant([0x0D, 0x00, 0x00, 0x00, 0x2B, 0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x24, 0x0B, 0x00, 0x00]) as Date;
+      assert.instanceOf(value, Date);
+      assert.strictEqual(value.getTime(), Date.UTC(2000, 0, 1));
+    });
+
+    it('parses a value delivered one byte at a time', async function() {
+      const bytes = [0xD1, 0x0D, 0x00, 0x00, 0x00, 0xE7, 0x07, 0x08, 0x00, 0x09, 0x04, 0xD0, 0x00, 0x34, 0x41, 0x00, 0x42, 0x00, ...done];
+      const parser = Parser.parseTokens(bytes.map((byte) => Buffer.from([byte])), options, colMetadata);
+      const result = await parser.next();
+      assert.isFalse(result.done);
+      assert.instanceOf(result.value, RowToken);
+      assert.strictEqual((result.value as RowToken).columns[0].value, 'AB');
+    });
+
+    it('rejects a data length that is longer than the value', async function() {
+      // TinyInt with a declared length of 7 bytes, which leaves 5 bytes for its 1 byte value.
+      await assertRejects([0x07, 0x00, 0x00, 0x00, 0x30, 0x00, 0x05, 0x2A, 0x00, 0x00, 0x00], /does not match its data length/);
+    });
+
+    it('rejects a data length that is shorter than the value', async function() {
+      // Int with a declared length that leaves only 2 bytes for its 4 byte value.
+      await assertRejects([0x04, 0x00, 0x00, 0x00, 0x38, 0x00, 0x2A, 0x00, 0x00, 0x00], /does not match its data length/);
+    });
+
+    it('rejects an unexpected number of property bytes', async function() {
+      await assertRejects([0x05, 0x00, 0x00, 0x00, 0xAD, 0x00, 0x01, 0x02, 0x03], /property byte count of 0 does not match the 2 expected for base type Binary/);
+    });
+
+    it('rejects too few property bytes without reading past the value', async function() {
+      // NVarChar needs 7 property bytes. No data follows the value, so reading
+      // the properties anyway would wait for more data instead of failing.
+      const parser = Parser.parseTokens([Buffer.from([0xD1, 0x02, 0x00, 0x00, 0x00, 0xE7, 0x00])], options, colMetadata);
+
+      let error;
+      try {
+        await parser.next();
+      } catch (err) {
+        error = err;
+      }
+
+      assert.instanceOf(error, Error);
+      assert.match((error as Error).message, /property byte count of 0 does not match the 7 expected for base type NVarChar/);
+    });
+
+    it('rejects property bytes on a base type without properties', async function() {
+      await assertRejects([0x07, 0x00, 0x00, 0x00, 0x38, 0x01, 0x00, 0x2A, 0x00, 0x00, 0x00], /property byte count of 1 does not match the 0 expected for base type Int/);
+    });
+
+    it('rejects a data length that exceeds the maximum length', async function() {
+      await assertRejects([0xF0, 0xFF, 0xFF, 0xFF, 0x38, 0x00, 0x01, 0x00, 0x00, 0x00], /exceeds the maximum length of 8016 bytes/);
+    });
+
+    it('rejects a property byte count that does not match the base type (Decimal)', async function() {
+      await assertRejects([0x08, 0x00, 0x00, 0x00, 0x6A, 0x01, 0x05, 0x01, 0x0F, 0x00, 0x00, 0x00], /property byte count of 1 does not match the 2 expected for base type DecimalN/);
+    });
+
+    it('rejects a property byte count that does not match the base type (DateTime2)', async function() {
+      await assertRejects([0x0B, 0x00, 0x00, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x24, 0x0B], /property byte count of 0 does not match the 1 expected for base type DateTime2/);
+    });
+
+    it('rejects a data length too short for the base type and property byte count', async function() {
+      await assertRejects([0x01, 0x00, 0x00, 0x00, 0x38], /data length of 1 bytes is too short/);
+    });
+
+    it('waits until the whole value has been received', async function() {
+      // Int value, split so that the base type and property count arrive
+      // before the value.
+      const chunks = [[0xD1, 0x06, 0x00, 0x00, 0x00, 0x38, 0x00], [0x2A, 0x00], [0x00, 0x00, ...done]];
+      const parser = Parser.parseTokens(chunks.map((chunk) => Buffer.from(chunk)), options, colMetadata);
+      const result = await parser.next();
+      assert.isFalse(result.done);
+      assert.instanceOf(result.value, RowToken);
+      assert.strictEqual((result.value as RowToken).columns[0].value, 42);
+    });
+
+    // The total data length is smaller than the property bytes plus the
+    // 2 byte header, which would result in a negative value length.
+    const cases: [string, number[]][] = [
+      ['Binary', [0xAD, 0x08, 0x00, 0x00]],
+      ['VarChar', [0xA7, 0x08, 0x00, 0x00, 0x09, 0x04, 0xD0, 0x00, 0x34]],
+      ['NVarChar', [0xE7, 0x08, 0x00, 0x00, 0x09, 0x04, 0xD0, 0x00, 0x34]]
+    ];
+
+    for (const [name, bytes] of cases) {
+      it(`rejects more property bytes than fit in the data length (${name})`, async function() {
+        const buffer = Buffer.from([0xD1, 0x03, 0x00, 0x00, 0x00, ...bytes, ...done]);
+
+        const parser = Parser.parseTokens([buffer], options, colMetadata);
+
+        let rows = 0;
+        let error;
+        try {
+          for await (const token of parser) {
+            if (token instanceof RowToken && ++rows > 1) {
+              break;
+            }
+          }
+        } catch (err) {
+          error = err;
+        }
+
+        assert.strictEqual(rows, 0);
+        assert.instanceOf(error, Error);
+        assert.match((error as Error).message, /property bytes exceed the data length/);
+      });
+    }
+
+    it('rejects an unsupported base type', async function() {
+      await assertRejects([0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], /unsupported base type 0x0/);
+    });
+  });
 });
