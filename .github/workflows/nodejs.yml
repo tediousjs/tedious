@@ -31,7 +31,7 @@ jobs:
         persist-credentials: false
 
     - name: Use Node.js 22
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 22
         cache: 'npm'
@@ -56,7 +56,7 @@ jobs:
 
 
     - name: Use Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: ${{ matrix.node-version }}
         cache: 'npm'
@@ -140,7 +140,7 @@ jobs:
 
     steps:
     - name: Install SQL Server ${{ matrix.mssql-version }}
-      uses: tediousjs/setup-sqlserver@v4.1.1
+      uses: tediousjs/setup-sqlserver@v4.1.5
       with:
         sqlserver-version: ${{ matrix.mssql-version }}
         install-updates: true
@@ -151,7 +151,7 @@ jobs:
 
 
     - name: Use Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: ${{ matrix.node-version }}
         cache: 'npm'
@@ -265,7 +265,7 @@ jobs:
         persist-credentials: false
 
     - name: Use Node.js 22
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 22
         cache: 'npm'
@@ -301,7 +301,7 @@ jobs:
         persist-credentials: false
 
     - name: Use Node.js 22
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 22
         cache: 'npm'
@@ -339,7 +339,7 @@ jobs:
         persist-credentials: false
 
     - name: Use Node.js 22
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 22
         cache: 'npm'
@@ -378,7 +378,7 @@ jobs:
         persist-credentials: false
 
     - name: Use Node.js 22
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 22
         cache: 'npm'
@@ -419,7 +419,7 @@ jobs:
         persist-credentials: false
 
     - name: Use Node.js 22
-      uses: actions/setup-node@v7.1.0
+      uses: actions/setup-node@v7.2.0
       with:
         node-version: 22
         cache: 'npm'
