@@ -3043,9 +3043,11 @@ class Connection extends EventEmitter {
     if (request.parameters.length) {
       // With `useTemporal`, the default scale comes from the type rather than
       // the value, so the declaration must use the resolved scale.
-      const declarationParameters = request.parameters.map((parameter, index) => ({
-        ...parameter, scale: request.resolvedParameters[index].data.scale ?? parameter.scale
-      }));
+      const declarationParameters = this.config.options.useTemporal ? request.parameters.map((parameter, index) => {
+        const scale = request.resolvedParameters[index].data.scale;
+        return isTemporalType(parameter.type.name) && scale !== undefined && scale !== parameter.scale ?
+          { ...parameter, scale } : parameter;
+      }) : request.parameters;
       parameters.push(this.resolveRequestParameter({
         type: TYPES.NVarChar,
         name: 'params',
@@ -3435,15 +3437,16 @@ class Connection extends EventEmitter {
         }
       }
     } catch (error: any) {
-      const activeVectorExecution = vectorValidationFailed && this.request === request;
-      if (!activeVectorExecution) {
+      const activeExecution = this.request === request && (vectorValidationFailed ||
+        (this.config.options.useTemporal && error instanceof InputError));
+      if (!activeExecution) {
         request.error = error;
       }
       const callback = request.userCallback;
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        if (activeVectorExecution) {
+        if (activeExecution) {
           callback.call(request, error);
         } else {
           request.callback(error);

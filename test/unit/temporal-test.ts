@@ -51,7 +51,7 @@ describe('global Temporal runtime', function() {
           [tedious.TYPES.Time, dateTime.toPlainTime()],
           [tedious.TYPES.DateTime2, dateTime],
           [tedious.TYPES.DateTimeOffset, dateTime.toZonedDateTime('+05:45')],
-          [tedious.TYPES.DateTime, dateTime.with({ millisecond: 997, microsecond: 0, nanosecond: 0 })],
+          [tedious.TYPES.DateTime, dateTime.with({ millisecond: 996, microsecond: 666, nanosecond: 700 })],
           [tedious.TYPES.SmallDateTime, dateTime.with({ second: 0, millisecond: 0, microsecond: 0, nanosecond: 0 })]
         ];
         for (const [type, value] of fixtures) {
@@ -121,7 +121,7 @@ function assertOffsetValue(actual: unknown, expected: Temporal.ZonedDateTime) {
 describe('Temporal sql_variant value metadata', function() {
   const fixtures: { type: DataType, value: unknown, scale?: number }[] = [
     { type: TYPES.Date, value: Temporal.PlainDate.from('0001-01-01') },
-    { type: TYPES.DateTime, value: Temporal.PlainDateTime.from('9999-12-31T23:59:59.997') },
+    { type: TYPES.DateTime, value: Temporal.PlainDateTime.from('9999-12-31T23:59:59.9966667') },
     { type: TYPES.SmallDateTime, value: Temporal.PlainDateTime.from('2079-06-06T23:59') }
   ];
   for (let scale = 0; scale <= 7; scale++) {
@@ -772,6 +772,45 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
     }
   });
 
+  it('does not complete or alter an in-flight execution when a second execute has an invalid Temporal value', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.spy(connection, 'makeRequest');
+    const callback = sinon.spy();
+    const completed = sinon.spy();
+    const request = new Request('SELECT @p', callback);
+    request.addParameter('p', TYPES.Time);
+    request.handle = 1;
+    request.on('requestCompleted', completed);
+    const originalError = new RequestError('active execution failed', 'EREQUEST');
+
+    try {
+      connection.request = request;
+      request.error = originalError;
+      request.cancel();
+
+      connection.execute(request, { p: '12:00' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.isTrue(callback.calledOnce);
+      assert.instanceOf(callback.firstCall.args[0], InputError);
+      assert.instanceOf(callback.firstCall.args[0].cause, TypeError);
+      assert.isFalse(completed.called);
+      assert.isFalse(send.called);
+      assert.strictEqual(connection.request, request);
+      assert.strictEqual(request.error, originalError);
+      assert.isTrue(request.canceled);
+
+      connection.request = undefined;
+      request.callback(request.error);
+      assert.isTrue(callback.calledTwice);
+      assert.strictEqual(callback.secondCall.args[0], originalError);
+      assert.isTrue(completed.calledOnce);
+      assert.isFalse(request.canceled);
+    } finally {
+      connection.close();
+    }
+  });
+
   it('rejects temporal inputs on every pre-7.3A protocol before ordinary, prepared or procedure dispatch', async function() {
     const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56');
     const cases = [
@@ -957,16 +996,14 @@ describe('datetime and smalldatetime values', function() {
           assert.strictEqual(value.hour, time[0]);
           assert.strictEqual(value.minute, time[1]);
           assert.strictEqual(value.second, time[2]);
-          assert.strictEqual(value.microsecond, 0);
-          assert.strictEqual(value.nanosecond, 0);
           assert.strictEqual(result.offset, 8);
           assert.deepEqual(encode(TYPES.DateTime, value), bytes);
           assert.strictEqual(String(readValue(bytes, 0, nullableMetadata(TYPES.DateTime), parserOptions).value), value.toString());
         }
       }
     }
-    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 1).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.003');
-    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 2).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.007');
+    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 1).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.0033333');
+    assert.strictEqual(String(readValue(wire(TYPES.DateTime, 0, 2).subarray(1), 0, metadata(TYPES.DateTime), parserOptions).value), '1900-01-01T00:00:00.0066667');
   });
 
   it('rounds datetime milliseconds to native ticks, carrying seconds and days before range checks', function() {
@@ -1107,7 +1144,7 @@ describe('datetime and smalldatetime values', function() {
 
   it('handles byte-fragmented fixed/nullable rows, NBC rows, output values and nulls', async function() {
     for (const type of [TYPES.DateTime, TYPES.SmallDateTime]) {
-      const value = Temporal.PlainDateTime.from(type === TYPES.DateTime ? '9999-12-31T23:59:59.997' : '2079-06-06T23:59');
+      const value = Temporal.PlainDateTime.from(type === TYPES.DateTime ? '9999-12-31T23:59:59.9966667' : '2079-06-06T23:59');
       const bytes = encode(type, value);
       for (const column of [metadata(type), nullableMetadata(type)]) {
         for (const marker of [0xd1, 0xd2]) {
@@ -1324,13 +1361,40 @@ describe('when useTemporal is not enabled', function() {
       const makeRequest = sinon.stub(connection, 'makeRequest');
       try {
         const request = new Request('SELECT @p', () => {});
-        request.addParameter('p', TYPES.DateTime2, null);
+        request.addParameter('p', TYPES.DateTime2, undefined);
         connection.execSql(request);
         const payload = makeRequest.firstCall.args[2];
         if (!(payload instanceof RpcRequestPayload)) {
           assert.fail('Expected RPC payload');
         }
         assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, declaration);
+        assert.isNull(payload.parameters.find((parameter) => parameter.name === 'p')!.data.value);
+      } finally {
+        connection.close();
+      }
+    }
+  });
+
+  it('does not change non-temporal SQL declarations when resolving wire scale', function() {
+    const type: DataType = {
+      ...TYPES.Decimal,
+      resolveScale: () => 3,
+      declaration: ({ scale }) => `decimal(8,${scale ?? 2})`
+    };
+
+    for (const useTemporal of [false, true]) {
+      const connection = new Connection({ server: 'unused', options: { useTemporal } });
+      const send = sinon.stub(connection, 'makeRequest');
+      try {
+        const request = new Request('SELECT @p', () => {});
+        request.addParameter('p', type, 1.25, { precision: 8 });
+        connection.execSql(request);
+        const payload = send.firstCall.args[2];
+        if (!(payload instanceof RpcRequestPayload)) {
+          assert.fail('Expected RPC payload');
+        }
+        assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@p decimal(8,2)');
+        assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'p')!.data.scale, 3);
       } finally {
         connection.close();
       }

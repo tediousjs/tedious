@@ -128,7 +128,7 @@ describe('Temporal wire fidelity regressions', function() {
     });
   }
 
-  it('DateTime: native 1/300-second ticks retain wire identity despite millisecond projection', function() {
+  it('DateTime: native 1/300-second ticks retain wire identity at 100 ns precision', function() {
     for (const second of [0, 45296, 86399]) {
       for (let tick = 0; tick < 300; tick++) {
         const source = Buffer.alloc(9);
@@ -137,7 +137,9 @@ describe('Temporal wire fidelity regressions', function() {
         source.writeUInt32LE(second * 300 + tick, 5);
         const result = readValue(source, 1, metadata(TYPES.DateTime), parserOptions);
         assert.strictEqual(result.offset, source.length);
-        assert.strictEqual((result.value as Temporal.PlainDateTime).millisecond, Math.round(tick * (10 / 3)));
+        const time = result.value as Temporal.PlainDateTime;
+        const nanoseconds = time.millisecond * 1000000 + time.microsecond * 1000 + time.nanosecond;
+        assert.strictEqual(nanoseconds, Math.floor(tick / 3) * 10000000 + [0, 3333300, 6666700][tick % 3]);
         assert.deepEqual(resolvedWire(TYPES.DateTime, result.value), source, `native tick ${second * 300 + tick}`);
       }
     }
@@ -149,7 +151,7 @@ describe('Temporal wire fidelity regressions', function() {
       assert.strictEqual(wire.readInt32LE(1), 2958463);
       assert.strictEqual(wire.readUInt32LE(5), 25919999);
       const decoded = readValue(wire, 1, metadata(TYPES.DateTime), parserOptions).value as Temporal.PlainDateTime;
-      assert.strictEqual(decoded.toString(), '9999-12-31T23:59:59.997');
+      assert.strictEqual(decoded.toString(), '9999-12-31T23:59:59.9966667');
     }
     for (const fraction of ['998333334', '999']) {
       assert.throws(() => resolvedWire(TYPES.DateTime, Temporal.PlainDateTime.from(`9999-12-31T23:59:59.${fraction}`)), RangeError, /out of range/);

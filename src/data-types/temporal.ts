@@ -238,10 +238,10 @@ export function legacyDateTimeFromUnits(name: LegacyTemporalType, days: number, 
   if (units >= (name === 'DateTime' ? 25920000 : 1440)) {
     throw new RangeError(`Invalid ${name} time of day.`);
   }
-  // These are SQL's display labels, not exact decimal representations of 1/300 s.
-  const milliseconds = name === 'DateTime' ? Math.floor((units * 10 + 1) / 3) : units * 60000;
+  // Convert 1/300-second ticks to the nearest 100 ns for rebinding as datetime2(7).
+  const time = name === 'DateTime' ? timeFromUnits(Math.round(units * 100000 / 3), 7) : timeFromUnits(units * 60, 0);
   const Temporal = getTemporal();
-  return new Temporal.PlainDate(1900, 1, 1).add({ days }).toPlainDateTime(timeFromUnits(milliseconds, 3));
+  return new Temporal.PlainDate(1900, 1, 1).add({ days }).toPlainDateTime(time);
 }
 
 export function writeTemporal(buffer: WritableTrackingBuffer, parameter: ParameterData, name: TemporalType): void {

@@ -118,13 +118,19 @@ const connection = new Connection({
 | `datetime2(n)`, `datetime`, `smalldatetime` | `Temporal.PlainDateTime` |
 | `datetimeoffset(n)` | `Temporal.ZonedDateTime` with a fixed-offset time zone |
 
-With `useTemporal` enabled, the same types are accepted for parameters and
-returned in results, so values round-trip without passing through JavaScript
-`Date`. Values with fractional precision finer than the declared scale (0 to 7)
-are rejected rather than rounded. `datetimeoffset` values keep their stored
-offset, and `datetime` and `smalldatetime` parameters are rounded the same way
-SQL Server rounds them. `sql_variant` results holding a date or time value also
-expose the stored type and scale as `metadata.variantMetadata`.
+With `useTemporal` enabled, values round-trip without passing through
+JavaScript `Date`. Parameters for `time`, `datetime2`, and `datetimeoffset`
+are rejected if their fractional precision exceeds the declared scale (0 to
+7). `datetimeoffset` values keep their stored offset. On execution,
+`undefined` date and time parameter values are sent as `NULL` in either mode.
+
+`datetime` parameters are rounded to the nearest 1/300-second tick. Results
+represent each stored tick to the nearest 100 nanoseconds, so they can be
+bound as `datetime2(7)` without first rounding to milliseconds.
+`smalldatetime` parameters are rounded to `datetime` ticks first, then to the
+nearest minute. Both types reject values that fall outside the target range
+after rounding. `sql_variant` results holding a date or time value also expose
+the stored type and scale as `metadata.variantMetadata`.
 
 Tedious uses `globalThis.Temporal` and does not bundle an implementation. On
 Node.js versions without built-in `Temporal` (including Node.js 22 through 25),
@@ -144,13 +150,14 @@ Compared with the default behaviour, enabling `useTemporal` also means:
 
 * JavaScript `Date` objects are not accepted for date and time parameters, and
   results do not have a `nanosecondsDelta` property.
-* An `undefined` date or time parameter is sent as `NULL`.
+* The default scale for `time`, `datetime2`, and `datetimeoffset` is 7, even
+  for `NULL` parameters.
 * The `useUTC` option has no effect. `datetimeoffset` values carry their own
   offset, and the other types have no time zone. Setting it emits a
   `TEDIOUS_DEP_USE_UTC` deprecation warning.
 * All date and time parameters, including `datetime` and `smalldatetime`,
   require TDS 7.3.A or later.
-* Date and time values cannot be used with Always Encrypted, and table-valued
+* Always Encrypted is not supported for Temporal values. Table-valued
   parameters and bulk load do not support date and time columns yet.
 
 Temporal is planned to become the default in the next major version, at which

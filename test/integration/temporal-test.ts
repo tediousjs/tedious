@@ -318,7 +318,7 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
   it('preserves mixed server-created temporal variant subtype/scale metadata across rows and nulls', async function() {
     const cases: { sql: string, type: DataType, value: unknown, scale?: number }[] = [
       { sql: 'DATEFROMPARTS(1,1,1)', type: TYPES.Date, value: Temporal.PlainDate.from('0001-01-01') },
-      { sql: 'DATETIMEFROMPARTS(9999,12,31,23,59,59,997)', type: TYPES.DateTime, value: Temporal.PlainDateTime.from('9999-12-31T23:59:59.997') },
+      { sql: 'DATETIMEFROMPARTS(9999,12,31,23,59,59,997)', type: TYPES.DateTime, value: Temporal.PlainDateTime.from('9999-12-31T23:59:59.9966667') },
       { sql: 'SMALLDATETIMEFROMPARTS(2079,6,6,23,59)', type: TYPES.SmallDateTime, value: Temporal.PlainDateTime.from('2079-06-06T23:59') }
     ];
     for (let scale = 0; scale <= 7; scale++) {
@@ -580,16 +580,30 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
       }
     });
 
+    it('can rebind native datetime ticks as datetime2(7) without losing their fractional milliseconds', async function() {
+      const source = await run(`SELECT DATETIMEFROMPARTS(2024,2,29,12,0,0,3),
+        DATETIMEFROMPARTS(2024,2,29,12,0,0,7), DATETIMEFROMPARTS(9999,12,31,23,59,59,997)`);
+      const result = await run(`SELECT
+        CASE WHEN @first = DATETIME2FROMPARTS(2024,2,29,12,0,0,33333,7) THEN 1 ELSE 0 END,
+        CASE WHEN @second = DATETIME2FROMPARTS(2024,2,29,12,0,0,66667,7) THEN 1 ELSE 0 END,
+        CASE WHEN @last = DATETIME2FROMPARTS(9999,12,31,23,59,59,9966667,7) THEN 1 ELSE 0 END;`, (request) => {
+        for (const [index, name] of ['first', 'second', 'last'].entries()) {
+          request.addParameter(name, TYPES.DateTime2, source.rows[0][index], { scale: 7 });
+        }
+      });
+      assert.deepEqual(result.rows, [[1, 1, 1]]);
+    });
+
     for (const [type, cases] of [
       [TYPES.DateTime, [
         ['1752-12-31T23:59:59.999', '1753-01-01T00:00:00'],
         ['1752-12-31T23:59:59.998333334', '1753-01-01T00:00:00'],
         ['1753-01-01T00:00:00', '1753-01-01T00:00:00'],
-        ['2024-01-01T12:00:00.1234567', '2024-01-01T12:00:00.123'],
+        ['2024-01-01T12:00:00.1234567', '2024-01-01T12:00:00.1233333'],
         ['2024-02-29T23:59:59.999', '2024-03-01T00:00:00'],
         ['2024-02-29T23:59:59.998333334', '2024-03-01T00:00:00'],
-        ['9999-12-31T23:59:59.998', '9999-12-31T23:59:59.997'],
-        ['9999-12-31T23:59:59.998333333', '9999-12-31T23:59:59.997']
+        ['9999-12-31T23:59:59.998', '9999-12-31T23:59:59.9966667'],
+        ['9999-12-31T23:59:59.998333333', '9999-12-31T23:59:59.9966667']
       ]],
       [TYPES.SmallDateTime, [
         ['1899-12-31T23:59:29.999', '1900-01-01T00:00:00'],
@@ -633,7 +647,7 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
       for (const [type, text, expected] of [
         [TYPES.DateTime, '2024-02-29T23:59:59.999', '2024-03-01T00:00:00'],
         [TYPES.SmallDateTime, '2024-02-29T12:00:45', '2024-02-29T12:01:00'],
-        [TYPES.DateTime, '2024-02-29T12:34:56.1234567', '2024-02-29T12:34:56.123'],
+        [TYPES.DateTime, '2024-02-29T12:34:56.1234567', '2024-02-29T12:34:56.1233333'],
         [TYPES.SmallDateTime, '2024-02-29T12:00:29.998333334', '2024-02-29T12:01:00'],
         [TYPES.DateTime, null, null],
         [TYPES.SmallDateTime, null, null]
@@ -671,7 +685,7 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
           assert.strictEqual(outputs[0].name, 'p');
           assert.strictEqual(outputs[0].length, type === TYPES.DateTime ? 8 : 4);
           assert.strictEqual(outputs[0].value === null ? null : String(outputs[0].value),
-                             nullValue ? null : type === TYPES.DateTime ? '9999-12-31T23:59:59.997' : '2079-06-06T23:59:00');
+                             nullValue ? null : type === TYPES.DateTime ? '9999-12-31T23:59:59.9966667' : '2079-06-06T23:59:00');
         }
       }
     });
@@ -691,7 +705,7 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
       assert.hasAllKeys(result.outputs, ['dt', 'sm', 'emptyDt', 'emptySm']);
       assert.instanceOf(result.outputs.dt.value, Temporal.PlainDateTime);
       assert.instanceOf(result.outputs.sm.value, Temporal.PlainDateTime);
-      assert.strictEqual(String(result.outputs.dt.value), '1753-01-01T00:00:00.003');
+      assert.strictEqual(String(result.outputs.dt.value), '1753-01-01T00:00:00.0033333');
       assert.strictEqual(String(result.outputs.sm.value), '2024-02-29T12:01:00');
       assert.deepEqual(result.outputs.emptyDt, { value: null, scale: undefined });
       assert.deepEqual(result.outputs.emptySm, { value: null, scale: undefined });
@@ -745,7 +759,7 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
           request.addParameter('dt', TYPES.DateTime, Temporal.PlainDateTime.from('2024-01-01T12:00:00.1234567'));
           request.addParameter('sm', TYPES.SmallDateTime, Temporal.PlainDateTime.from('2024-01-01T12:00:29.998333334'));
         });
-        assert.deepEqual(result.rows.map((row) => row.map(String)), [['2024-01-01T12:00:00.123', '2024-01-01T12:01:00']]);
+        assert.deepEqual(result.rows.map((row) => row.map(String)), [['2024-01-01T12:00:00.1233333', '2024-01-01T12:01:00']]);
       }
     });
   });
