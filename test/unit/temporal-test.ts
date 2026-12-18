@@ -353,6 +353,24 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
     assert.isNull(readValue(Buffer.from([0]), 0, metadata(TYPES.Date), parserOptions).value);
   });
 
+  it('treats a null scale as the default for runtime JavaScript callers', function() {
+    for (const type of [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
+      const request = new Request('SELECT @p', () => {});
+      let value: unknown;
+      if (type === TYPES.Time) {
+        value = Temporal.PlainTime.from('12:34:56.1234567');
+      } else if (type === TYPES.DateTimeOffset) {
+        value = Temporal.PlainDateTime.from('2024-02-29T12:34:56.1234567').toZonedDateTime('+05:30');
+      } else {
+        value = Temporal.PlainDateTime.from('2024-02-29T12:34:56.1234567');
+      }
+      Reflect.apply(request.addParameter, request, ['p', type, value, { scale: null }]);
+      request.validateParameters(undefined, options);
+      assert.strictEqual(request.resolvedParameters[0].data.scale, 7);
+      assert.strictEqual(request.parameters[0].scale, null, 'resolution must not change caller metadata');
+    }
+  });
+
   it('treats undefined as null, like other data types', function() {
     for (const type of [TYPES.Date, TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset, TYPES.DateTime, TYPES.SmallDateTime]) {
       assert.isNull(resolveParameter({ type, name: 'p', value: undefined, output: true }, undefined, options).data.value);

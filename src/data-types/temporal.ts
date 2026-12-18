@@ -80,7 +80,7 @@ export function resolveTemporal(name: string, value: unknown, scale?: number): P
     return { value: parts === null ? null : parts.value };
   }
   const Temporal = getTemporal();
-  const resolvedScale = name === 'Date' ? undefined : validateTemporalScale(scale === undefined ? 7 : scale);
+  const resolvedScale = name === 'Date' ? undefined : validateTemporalScale(scale == null ? 7 : scale);
   if (value == null) {
     return name === 'Date' ? { value: null } : { value: null, scale: resolvedScale };
   }

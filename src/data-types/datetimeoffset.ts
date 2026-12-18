@@ -9,7 +9,7 @@ const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveSc
     return 'datetimeoffset(' + (this.resolveScale(parameter)) + ')';
   },
   resolveScale: function(parameter) {
-    return validateTemporalScale(parameter.scale === undefined ? 7 : parameter.scale);
+    return validateTemporalScale(parameter.scale == null ? 7 : parameter.scale);
   },
 
   writeTypeInfo(buffer, parameter) {
