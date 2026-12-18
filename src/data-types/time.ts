@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { resolveTemporal, writeTemporal, validateTemporalScale } from './temporal';
+import { timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
 
 const Time: DataType = {
   id: 0x29,
@@ -11,7 +11,13 @@ const Time: DataType = {
   },
 
   resolveScale: function(parameter) {
-    return validateTemporalScale(parameter.scale == null ? 7 : parameter.scale);
+    if (parameter.scale != null) {
+      return parameter.scale;
+    } else if (parameter.value === null) {
+      return 0;
+    } else {
+      return 7;
+    }
   },
 
   writeTypeInfo(buffer, parameter) {
@@ -19,12 +25,36 @@ const Time: DataType = {
     buffer.writeUInt8(parameter.scale!);
   },
 
-  writeValue(buffer, parameter) {
-    writeTemporal(buffer, parameter, 'Time');
+  writeValue(buffer, parameter, options) {
+    if (options.useTemporal) {
+      writeTemporal(buffer, parameter, 'Time');
+      return;
+    }
+
+    const value = parameter.value as TemporalValue | null;
+    if (value == null) {
+      buffer.writeUInt8(0x00);
+      return;
+    }
+
+    buffer.writeUInt8(timeLength(parameter.scale));
+    writeTimeOfDay(buffer, value, parameter.scale!, options.useUTC);
   },
 
-  validate(value: unknown) {
-    return resolveTemporal('Time', value).value;
+  validate: function(value): null | number | Date {
+    if (value == null) {
+      return null;
+    }
+
+    if (!(value instanceof Date)) {
+      value = new Date(Date.parse(value));
+    }
+
+    if (isNaN(value)) {
+      throw new TypeError('Invalid time.');
+    }
+
+    return value;
   }
 };
 

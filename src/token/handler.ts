@@ -95,7 +95,7 @@ export const useUTCDeprecationWarning = {
     this.emitted = true;
 
     process.emitWarning(
-      'The `useUTC` connection option is deprecated and has no effect, because date and time values are represented as Temporal objects. It will be removed in a future version of `tedious`.',
+      'The `useUTC` connection option has no effect when `useTemporal` is enabled, because Temporal date and time values do not need a time zone conversion. It will be removed when Temporal becomes the default.',
       { type: 'DeprecationWarning', code: 'TEDIOUS_DEP_USE_UTC' }
     );
   }

@@ -3,7 +3,7 @@ import { DatabaseEnvChangeToken, PacketSizeEnvChangeToken } from '../../../src/t
 import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracking-buffer';
 import { assert } from 'chai';
 
-const options = { tdsVersion: '7_2' } as ParserOptions;
+const options = { tdsVersion: '7_2', useUTC: false } as ParserOptions;
 
 describe('Env Change Token Parser', () => {
   it('should parse database change', async function() {

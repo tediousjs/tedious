@@ -97,7 +97,19 @@ More documentation and code samples are available at [tediousjs.github.io/tediou
 
 ### Date and time values
 
-SQL Server date and time values are represented with [`Temporal`](https://tc39.es/proposal-temporal/docs/) objects:
+By default, SQL Server date and time values are represented with JavaScript
+`Date` objects, and the `useUTC` connection option controls whether they are
+interpreted in UTC or local time.
+
+Set the `useTemporal` connection option to `true` to use
+[`Temporal`](https://tc39.es/proposal-temporal/docs/) objects instead:
+
+```js
+const connection = new Connection({
+  server: 'localhost',
+  options: { useTemporal: true }
+});
+```
 
 | SQL Server type | Temporal type |
 | --- | --- |
@@ -106,13 +118,13 @@ SQL Server date and time values are represented with [`Temporal`](https://tc39.e
 | `datetime2(n)`, `datetime`, `smalldatetime` | `Temporal.PlainDateTime` |
 | `datetimeoffset(n)` | `Temporal.ZonedDateTime` with a fixed-offset time zone |
 
-The same types are accepted for parameters and returned in results, so values
-round-trip without passing through JavaScript `Date`. Values with fractional
-precision finer than the declared scale (0 to 7) are rejected rather than
-rounded. `datetimeoffset` values keep their stored offset, and `datetime` and
-`smalldatetime` parameters are rounded the same way SQL Server rounds them.
-`sql_variant` results holding a date or time value also expose the stored type
-and scale as `metadata.variantMetadata`.
+With `useTemporal` enabled, the same types are accepted for parameters and
+returned in results, so values round-trip without passing through JavaScript
+`Date`. Values with fractional precision finer than the declared scale (0 to 7)
+are rejected rather than rounded. `datetimeoffset` values keep their stored
+offset, and `datetime` and `smalldatetime` parameters are rounded the same way
+SQL Server rounds them. `sql_variant` results holding a date or time value also
+expose the stored type and scale as `metadata.variantMetadata`.
 
 Tedious uses `globalThis.Temporal` and does not bundle an implementation. On
 Node.js versions without built-in `Temporal` (including Node.js 22 through 25),
@@ -128,17 +140,21 @@ If a result containing a date or time value is decoded without
 `globalThis.Temporal`, parsing fails and Tedious closes the connection because
 the TDS response cannot safely be resumed.
 
-#### Migrating from earlier versions
+Compared with the default behaviour, enabling `useTemporal` also means:
 
-* JavaScript `Date` objects are no longer accepted for date and time
-  parameters, and results are no longer returned as `Date` objects.
-* The `useUTC` connection option is deprecated and has no effect.
-  `datetimeoffset` values carry their own offset, and the other types have no
-  time zone. Setting it emits a `TEDIOUS_DEP_USE_UTC` deprecation warning.
-* The `nanosecondsDelta` property is no longer added to results.
+* JavaScript `Date` objects are not accepted for date and time parameters, and
+  results do not have a `nanosecondsDelta` property.
+* An `undefined` date or time parameter is sent as `NULL`.
+* The `useUTC` option has no effect. `datetimeoffset` values carry their own
+  offset, and the other types have no time zone. Setting it emits a
+  `TEDIOUS_DEP_USE_UTC` deprecation warning.
 * All date and time parameters, including `datetime` and `smalldatetime`,
   require TDS 7.3.A or later.
-* Table-valued parameters and bulk load do not support date and time columns yet.
+* Date and time values cannot be used with Always Encrypted, and table-valued
+  parameters and bulk load do not support date and time columns yet.
+
+Temporal is planned to become the default in the next major version, at which
+point the `useTemporal` and `useUTC` options will be removed.
 
 ### Authentication deprecation
 

@@ -88,24 +88,85 @@ describe('Validations', function() {
     }, RangeError, 'The number 0.5 cannot be converted to a BigInt because it is not an integer');
   });
 
-  for (const [type, value] of [
-    [TYPE.Date, Temporal.PlainDate.from('2015-02-12')],
-    [TYPE.Time, Temporal.PlainTime.from('16:43:13.6321011')],
-    [TYPE.SmallDateTime, Temporal.PlainDateTime.from('2015-02-12T16:43:13.632')],
-    [TYPE.DateTime, Temporal.PlainDateTime.from('2015-02-12T16:43:13.632')],
-    [TYPE.DateTime2, Temporal.PlainDateTime.from('2015-02-12T16:43:13.6321011')],
-    [TYPE.DateTimeOffset, Temporal.PlainDateTime.from('2015-02-12T16:43:13.6321011').toZonedDateTime('+05:30')]
-  ] as const) {
-    it(type.name, function() {
-      assert.isNull(type.validate(null, undefined));
-      assert.isNull(type.validate(undefined, undefined));
-      assert.strictEqual(type.validate(value, undefined), value);
+  it('SmallDateTime', function() {
+    let value = TYPE.SmallDateTime.validate(null, undefined);
+    assert.strictEqual(value, null);
 
-      for (const invalid of [new Date(0), '2015-02-12T16:43:13.632Z', 'xxx', {}]) {
-        assert.throws(() => type.validate(invalid, undefined), TypeError, /requires an instance/);
-      }
-    });
-  }
+    const date = new Date();
+    value = TYPE.SmallDateTime.validate(date, undefined);
+    assert.strictEqual(+value!, +date);
+
+    value = TYPE.SmallDateTime.validate('2015-02-12T16:43:13.632Z', undefined);
+    assert.strictEqual(+value!, 1423759393632);
+
+    assert.throws(() => {
+      TYPE.SmallDateTime.validate('xxx', undefined);
+    }, TypeError, 'Invalid date.');
+  });
+
+  it('DateTime', function() {
+    let value = TYPE.DateTime.validate(null, undefined);
+    assert.strictEqual(value, null);
+
+    const date = new Date();
+    value = TYPE.DateTime.validate(date, undefined);
+    assert.strictEqual(+value!, +date);
+
+    value = TYPE.DateTime.validate('2015-02-12T16:43:13.632Z', undefined);
+    assert.strictEqual(+value!, 1423759393632);
+
+    assert.throws(() => {
+      TYPE.DateTime.validate('xxx', undefined);
+    }, TypeError, 'Invalid date.');
+  });
+
+  it('DateTime2', function() {
+    let value = TYPE.DateTime2.validate(null, undefined);
+    assert.strictEqual(value, null);
+
+    const date = new Date();
+    value = TYPE.DateTime2.validate(date, undefined);
+    assert.strictEqual(+value!, +date);
+
+    value = TYPE.DateTime2.validate('2015-02-12T16:43:13.632Z', undefined);
+    assert.strictEqual(+value!, 1423759393632);
+
+    assert.throws(() => {
+      TYPE.DateTime2.validate('xxx', undefined);
+    }, TypeError, 'Invalid date.');
+  });
+
+  it('Time', function() {
+    let value = TYPE.Time.validate(null, undefined);
+    assert.strictEqual(value, null);
+
+    const date = new Date();
+    value = TYPE.Time.validate(date, undefined);
+    assert.strictEqual(+value!, +date);
+
+    value = TYPE.Time.validate('2015-02-12T16:43:13.632Z', undefined);
+    assert.strictEqual(+value!, 1423759393632);
+
+    assert.throws(() => {
+      TYPE.Time.validate('xxx', undefined);
+    }, TypeError, 'Invalid time.');
+  });
+
+  it('DateTimeOffset', function() {
+    let value = TYPE.DateTimeOffset.validate(null, undefined);
+    assert.strictEqual(value, null);
+
+    const date = new Date();
+    value = TYPE.DateTimeOffset.validate(date, undefined);
+    assert.strictEqual(+value!, +date);
+
+    value = TYPE.DateTimeOffset.validate('2015-02-12T16:43:13.632Z', undefined);
+    assert.strictEqual(+value!, 1423759393632);
+
+    assert.throws(() => {
+      TYPE.DateTimeOffset.validate('xxx', undefined);
+    }, TypeError, 'Invalid date.');
+  });
 
   it('Real', function() {
     let value = TYPE.Real.validate(null, undefined);

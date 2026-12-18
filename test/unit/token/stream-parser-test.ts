@@ -6,7 +6,7 @@ import { type ColumnMetadata } from '../../../src/token/colmetadata-token-parser
 import { typeByName as dataTypeByName } from '../../../src/data-type';
 import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracking-buffer';
 
-const options = { tdsVersion: '7_2' } as ParserOptions;
+const options = { tdsVersion: '7_2', useUTC: false } as ParserOptions;
 
 function column(colName: string, type: ColumnMetadata['type'], dataLength?: number): ColumnMetadata {
   return {

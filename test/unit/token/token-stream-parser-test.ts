@@ -7,7 +7,7 @@ import type Message from '../../../src/message';
 import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracking-buffer';
 import { assert } from 'chai';
 
-const options = { tdsVersion: '7_2' } as ParserOptions;
+const options = { tdsVersion: '7_2', useUTC: false } as ParserOptions;
 
 function createDbChangeBuffer() {
   const oldDb = 'old';

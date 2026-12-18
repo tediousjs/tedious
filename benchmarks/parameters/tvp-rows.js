@@ -15,7 +15,7 @@ const bench = createBenchmark(main, {
   n: [3]
 });
 
-const options = { tdsVersion: '7_4' };
+const options = { tdsVersion: '7_4', useUTC: true };
 const txnDescriptor = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0]);
 
 const columns = [

@@ -456,6 +456,8 @@ export interface InternalConnectionOptions {
   trustedServerNameAE: string | undefined;
   trustServerCertificate: boolean;
   useColumnNames: boolean;
+  useTemporal: boolean;
+  useUTC: boolean;
   vectorTypeSupport: VectorTypeSupport;
   workstationId: undefined | string;
   lowerCaseGuids: boolean;
@@ -909,8 +911,20 @@ export interface ConnectionOptions {
   useColumnNames?: boolean;
 
   /**
-   * @deprecated Has no effect. Date and time values are represented as
-   * Temporal objects, which do not need a time zone conversion.
+   * A boolean determining whether date and time values are represented as
+   * `Temporal` objects instead of JavaScript `Date` objects, for both
+   * parameters and results. Requires `globalThis.Temporal` and TDS 7.3.A or
+   * later. See the "Date and time values" section of the README.
+   *
+   * (default: `false`).
+   */
+  useTemporal?: boolean;
+
+  /**
+   * A boolean determining whether to pass time values in UTC or local time.
+   * Has no effect when `useTemporal` is enabled.
+   *
+   * (default: `true`).
    */
   useUTC?: boolean;
 
@@ -1452,6 +1466,8 @@ class Connection extends EventEmitter {
         trustedServerNameAE: undefined,
         trustServerCertificate: false,
         useColumnNames: false,
+        useTemporal: false,
+        useUTC: true,
         vectorTypeSupport: 'off',
         workstationId: undefined,
         lowerCaseGuids: false
@@ -1853,12 +1869,24 @@ class Connection extends EventEmitter {
         this.config.options.useColumnNames = config.options.useColumnNames;
       }
 
+      if (config.options.useTemporal !== undefined) {
+        if (typeof config.options.useTemporal !== 'boolean') {
+          throw new TypeError('The "config.options.useTemporal" property must be of type boolean.');
+        }
+
+        this.config.options.useTemporal = config.options.useTemporal;
+      }
+
       if (config.options.useUTC !== undefined) {
         if (typeof config.options.useUTC !== 'boolean') {
           throw new TypeError('The "config.options.useUTC" property must be of type boolean.');
         }
 
-        useUTCDeprecationWarning.emit();
+        this.config.options.useUTC = config.options.useUTC;
+
+        if (this.config.options.useTemporal) {
+          useUTCDeprecationWarning.emit();
+        }
       }
 
       if (config.options.workstationId !== undefined) {
@@ -2895,7 +2923,7 @@ class Connection extends EventEmitter {
     try {
       return resolveParameter(parameter, this.databaseCollation, this.config.options);
     } catch (error) {
-      if (isTemporalType(parameter.type.name) || (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value))) {
+      if (this.config.options.useTemporal && (isTemporalType(parameter.type.name) || (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value)))) {
         throw new InputError(`Input parameter '${parameter.name}' could not be validated`, { cause: error });
       }
       throw error;
@@ -3013,6 +3041,8 @@ class Connection extends EventEmitter {
     }));
 
     if (request.parameters.length) {
+      // With `useTemporal`, the default scale comes from the type rather than
+      // the value, so the declaration must use the resolved scale.
       const declarationParameters = request.parameters.map((parameter, index) => ({
         ...parameter, scale: request.resolvedParameters[index].data.scale ?? parameter.scale
       }));
@@ -3252,7 +3282,7 @@ class Connection extends EventEmitter {
     const declaration: { error?: Error } = {};
     let declarationParameters = request.parameters;
     try {
-      declarationParameters = request.parameters.map((parameter) => {
+      declarationParameters = !this.config.options.useTemporal ? request.parameters : request.parameters.map((parameter) => {
         if (isTemporalType(parameter.type.name)) {
           const resolved = this.resolveRequestParameter({ ...parameter, value: null });
           return { ...parameter, ...resolved.data };

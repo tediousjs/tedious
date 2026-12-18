@@ -7,6 +7,20 @@ import { assert } from 'chai';
 // Test options - using type assertion since tests only exercise code paths
 // that use a subset of the full InternalConnectionOptions
 const options: InternalConnectionOptions = {} as InternalConnectionOptions;
+const optionsWithUTCFalse: InternalConnectionOptions = { useUTC: false } as InternalConnectionOptions;
+const optionsWithUTCTrue: InternalConnectionOptions = { useUTC: true } as InternalConnectionOptions;
+
+function utcDate(year: number, month: number, day: number) {
+  const value = new Date(0);
+  value.setUTCFullYear(year, month - 1, day);
+  return value;
+}
+
+function localDate(year: number, month: number, day: number) {
+  const value = new Date(2000, 0, 1);
+  value.setFullYear(year, month - 1, day);
+  return value;
+}
 
 function typeInfo(type: DataType, parameter: ParameterData, options: InternalConnectionOptions) {
   const buffer = new WritableTrackingBuffer();
@@ -42,7 +56,7 @@ describe('BigInt', function() {
       const expected = Buffer.from('15cd5b0700000000', 'hex');
 
       const parameterValue = { value: TYPES.BigInt.validate(value, undefined), length: 4 };
-      const buffer = serialize(TYPES.BigInt, parameterValue, options).data;
+      const buffer = serialize(TYPES.BigInt, parameterValue, optionsWithUTCFalse).data;
 
       assert.deepEqual(buffer, expected);
     });
@@ -52,7 +66,7 @@ describe('BigInt', function() {
       const expected = Buffer.from('15cd5b0700000000', 'hex');
 
       const parameterValue = { value: TYPES.BigInt.validate(value, undefined), length: 4 };
-      const buffer = serialize(TYPES.BigInt, parameterValue, options).data;
+      const buffer = serialize(TYPES.BigInt, parameterValue, optionsWithUTCFalse).data;
 
       assert.deepEqual(buffer, expected);
     });
@@ -63,7 +77,7 @@ describe('BigInt', function() {
 
       const parameterValue = { value, length: 4 };
 
-      const buffer = serialize(TYPES.BigInt, parameterValue, options).data;
+      const buffer = serialize(TYPES.BigInt, parameterValue, optionsWithUTCFalse).data;
 
       assert.deepEqual(buffer, expected);
     });
@@ -94,7 +108,7 @@ describe('Binary', function() {
       const expected = Buffer.from('12340000', 'hex');
       const parameterValue = { value, length: 4 };
 
-      const buffer = serialize(TYPES.Binary, parameterValue, options).data;
+      const buffer = serialize(TYPES.Binary, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -139,7 +153,7 @@ describe('Binary', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value, length: 4 };
 
-      const buffer = serialize(TYPES.Binary, parameterValue, options).data;
+      const buffer = serialize(TYPES.Binary, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -181,7 +195,7 @@ describe('Bit', function() {
       const expected = Buffer.from([0x01]);
       const parameterValue = { value };
 
-      const buffer = serialize(TYPES.Bit, parameterValue, options).data;
+      const buffer = serialize(TYPES.Bit, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -190,7 +204,7 @@ describe('Bit', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value };
 
-      const buffer = serialize(TYPES.Bit, parameterValue, options).data;
+      const buffer = serialize(TYPES.Bit, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -199,7 +213,7 @@ describe('Bit', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value };
 
-      const buffer = serialize(TYPES.Bit, parameterValue, options).data;
+      const buffer = serialize(TYPES.Bit, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -227,7 +241,7 @@ describe('Char', function() {
       const value = Buffer.from([0xFF, 0xFF, 0xFF, 0xFF]);
       const parameterValue = { value };
 
-      const buffer = serialize(TYPES.Char, parameterValue, options).data;
+      const buffer = serialize(TYPES.Char, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, value);
     });
 
@@ -236,7 +250,7 @@ describe('Char', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value };
 
-      const buffer = serialize(TYPES.Char, parameterValue, options).data;
+      const buffer = serialize(TYPES.Char, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -255,18 +269,19 @@ describe('Date', function() {
   describe('.writeValue length field', function() {
     it('returns the correct data length', function() {
       assert.deepEqual(serialize(TYPES.Date, { value: null }, options).length, Buffer.from([0x00]));
-      assert.deepEqual(serialize(TYPES.Date, { value: Temporal.PlainDate.from('2024-01-15') }, options).length, Buffer.from([0x03]));
+      assert.deepEqual(serialize(TYPES.Date, { value: new Date() }, options).length, Buffer.from([0x03]));
     });
   });
 
   describe('.writeValue data', function() {
-    it('correctly converts calendar dates during daylight savings period', function() {
+    it('correctly converts dates during daylight savings period', function() {
       for (const [value, expectedBuffer] of [
-        [Temporal.PlainDate.from('2015-06-18'), Buffer.from('163a0b', 'hex')],
-        [Temporal.PlainDate.from('2015-06-19'), Buffer.from('173a0b', 'hex')],
-        [Temporal.PlainDate.from('2015-06-20'), Buffer.from('183a0b', 'hex')]
-      ] as [Temporal.PlainDate, Buffer][]) {
-        const buffer = serialize(TYPES.Date, { value: value }, options).data;
+        [new Date(2015, 5, 18, 23, 59, 59), Buffer.from('163a0b', 'hex')],
+        [new Date(2015, 5, 19, 0, 0, 0), Buffer.from('173a0b', 'hex')],
+        [new Date(2015, 5, 19, 23, 59, 59), Buffer.from('173a0b', 'hex')],
+        [new Date(2015, 5, 20, 0, 0, 0), Buffer.from('183a0b', 'hex')]
+      ] as [Date, Buffer][]) {
+        const buffer = serialize(TYPES.Date, { value: value }, optionsWithUTCFalse).data;
         assert.deepEqual(buffer, expectedBuffer);
       }
     });
@@ -282,9 +297,13 @@ describe('Date', function() {
         [2000, 3, 1, 730179],
         [9999, 12, 31, 3652058]
       ]) {
-        const value = new Temporal.PlainDate(year, month, day);
-        const buffer = serialize(TYPES.Date, { value }, options).data;
-        assert.strictEqual(buffer.readUIntLE(0, 3), expected, `${year}-${month}-${day}`);
+        for (const [value, opts] of [
+          [utcDate(year, month, day), optionsWithUTCTrue],
+          [localDate(year, month, day), optionsWithUTCFalse]
+        ] as [Date, InternalConnectionOptions][]) {
+          const buffer = serialize(TYPES.Date, { value }, opts).data;
+          assert.strictEqual(buffer.readUIntLE(0, 3), expected, `${year}-${month}-${day} (useUTC: ${opts.useUTC})`);
+        }
       }
     });
   });
@@ -300,14 +319,16 @@ describe('Date', function() {
   });
 
   describe('.validate', function() {
-    it('returns a RangeError for dates that are out of range', function() {
+    it('returns a TypeError for dates that are out of range', function() {
       assert.throws(() => {
-        TYPES.Date.validate(new Temporal.PlainDate(0, 1, 1), undefined);
-      }, RangeError);
+        const testDate = new Date();
+        testDate.setFullYear(0);
+        TYPES.Date.validate(testDate, undefined);
+      }, TypeError, 'Out of range.');
 
       assert.throws(() => {
-        TYPES.Date.validate(new Temporal.PlainDate(10000, 1, 1), undefined);
-      }, RangeError);
+        TYPES.Date.validate(new Date('Jan 1, 10000'), undefined);
+      }, TypeError, 'Out of range.');
     });
   });
 });
@@ -316,21 +337,21 @@ describe('DateTime', function() {
   describe('.writeValue length field', function() {
     it('returns the correct data length', function() {
       assert.deepEqual(serialize(TYPES.DateTime, { value: null }, options).length, Buffer.from([0x00]));
-      assert.deepEqual(serialize(TYPES.DateTime, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56') }, options).length, Buffer.from([0x08]));
+      assert.deepEqual(serialize(TYPES.DateTime, { value: new Date() }, options).length, Buffer.from([0x08]));
     });
   });
 
   describe('.writeValue data', function() {
     it('correctly converts dates during daylight savings period', function() {
       for (const testSet of [
-        [Temporal.PlainDateTime.from('2015-06-18T23:59:59'), 42171],
-        [Temporal.PlainDateTime.from('2015-06-19T00:00:00'), 42172],
-        [Temporal.PlainDateTime.from('2015-06-19T23:59:59'), 42172],
-        [Temporal.PlainDateTime.from('2015-06-20T00:00:00'), 42173]
+        [new Date(2015, 5, 18, 23, 59, 59), 42171],
+        [new Date(2015, 5, 19, 0, 0, 0), 42172],
+        [new Date(2015, 5, 19, 23, 59, 59), 42172],
+        [new Date(2015, 5, 20, 0, 0, 0), 42173]
       ]) {
         const parameter = { value: testSet[0] };
         const expectedNoOfDays = testSet[1];
-        const buffer = serialize(TYPES.DateTime, parameter, options).data;
+        const buffer = serialize(TYPES.DateTime, parameter, optionsWithUTCFalse).data;
         assert.strictEqual(buffer.readInt32LE(0), expectedNoOfDays);
       }
     });
@@ -344,9 +365,13 @@ describe('DateTime', function() {
         [2000, 3, 1, 36584],
         [9999, 12, 31, 2958463]
       ]) {
-        const value = new Temporal.PlainDateTime(year, month, day);
-        const buffer = serialize(TYPES.DateTime, { value }, options).data;
-        assert.strictEqual(buffer.readInt32LE(0), expected, `${year}-${month}-${day}`);
+        for (const [value, opts] of [
+          [utcDate(year, month, day), optionsWithUTCTrue],
+          [localDate(year, month, day), optionsWithUTCFalse]
+        ] as [Date, InternalConnectionOptions][]) {
+          const buffer = serialize(TYPES.DateTime, { value }, opts).data;
+          assert.strictEqual(buffer.readInt32LE(0), expected, `${year}-${month}-${day} (useUTC: ${opts.useUTC})`);
+        }
       }
     });
   });
@@ -362,26 +387,26 @@ describe('DateTime', function() {
   });
 
   describe('.validate', function() {
-    it('returns a RangeError for dates that are out of range', function() {
+    it('returns a TypeError for dates that are out of range', function() {
       assert.throws(() => {
-        TYPES.DateTime.validate(new Temporal.PlainDateTime(1752, 12, 1), undefined);
-      }, RangeError);
+        TYPES.DateTime.validate(new Date('Dec 1, 1752'), undefined);
+      }, TypeError, 'Out of range.');
 
       assert.throws(() => {
-        TYPES.DateTime.validate(new Temporal.PlainDateTime(10000, 1, 1), undefined);
-      }, RangeError);
+        TYPES.DateTime.validate('Jan 1, 10000', undefined);
+      }, TypeError, 'Out of range.');
     });
   });
 });
 
 describe('date and time types', function() {
   describe('.writeValue', function() {
-    it('rejects legacy Date inputs', function() {
-      for (const type of [TYPES.Date, TYPES.Time, TYPES.DateTime, TYPES.SmallDateTime, TYPES.DateTime2, TYPES.DateTimeOffset]) {
-        for (const value of [new Date(NaN), new Date(0)]) {
+    it('throws for an invalid date', function() {
+      for (const type of [TYPES.Date, TYPES.DateTime, TYPES.DateTime2, TYPES.DateTimeOffset]) {
+        for (const opts of [optionsWithUTCTrue, optionsWithUTCFalse]) {
           assert.throws(() => {
-            serialize(type, { value, scale: 7 }, options);
-          }, TypeError, /requires an instance/, type.name);
+            serialize(type, { value: new Date(NaN), scale: 7 }, opts);
+          }, TypeError, 'Invalid date.', `${type.name} (useUTC: ${opts.useUTC})`);
         }
       }
     });
@@ -400,26 +425,26 @@ describe('DateTime2', function() {
       assert.deepEqual(serialize(TYPES.DateTime2, { value: null, scale: 6 }, options).length, Buffer.from([0x00]));
       assert.deepEqual(serialize(TYPES.DateTime2, { value: null, scale: 7 }, options).length, Buffer.from([0x00]));
 
-      assert.deepEqual(serialize(TYPES.DateTime2, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56'), scale: 0 }, options).length, Buffer.from([0x06]));
-      assert.deepEqual(serialize(TYPES.DateTime2, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56'), scale: 1 }, options).length, Buffer.from([0x06]));
-      assert.deepEqual(serialize(TYPES.DateTime2, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56'), scale: 2 }, options).length, Buffer.from([0x06]));
-      assert.deepEqual(serialize(TYPES.DateTime2, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56'), scale: 3 }, options).length, Buffer.from([0x07]));
-      assert.deepEqual(serialize(TYPES.DateTime2, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56'), scale: 4 }, options).length, Buffer.from([0x07]));
-      assert.deepEqual(serialize(TYPES.DateTime2, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56'), scale: 5 }, options).length, Buffer.from([0x08]));
-      assert.deepEqual(serialize(TYPES.DateTime2, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56'), scale: 6 }, options).length, Buffer.from([0x08]));
-      assert.deepEqual(serialize(TYPES.DateTime2, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56'), scale: 7 }, options).length, Buffer.from([0x08]));
+      assert.deepEqual(serialize(TYPES.DateTime2, { value: new Date(), scale: 0 }, options).length, Buffer.from([0x06]));
+      assert.deepEqual(serialize(TYPES.DateTime2, { value: new Date(), scale: 1 }, options).length, Buffer.from([0x06]));
+      assert.deepEqual(serialize(TYPES.DateTime2, { value: new Date(), scale: 2 }, options).length, Buffer.from([0x06]));
+      assert.deepEqual(serialize(TYPES.DateTime2, { value: new Date(), scale: 3 }, options).length, Buffer.from([0x07]));
+      assert.deepEqual(serialize(TYPES.DateTime2, { value: new Date(), scale: 4 }, options).length, Buffer.from([0x07]));
+      assert.deepEqual(serialize(TYPES.DateTime2, { value: new Date(), scale: 5 }, options).length, Buffer.from([0x08]));
+      assert.deepEqual(serialize(TYPES.DateTime2, { value: new Date(), scale: 6 }, options).length, Buffer.from([0x08]));
+      assert.deepEqual(serialize(TYPES.DateTime2, { value: new Date(), scale: 7 }, options).length, Buffer.from([0x08]));
     });
   });
 
   describe('.writeValue data', function() {
     it('correctly converts dates during daylight savings period', function() {
       for (const [value, expectedBuffer] of [
-        [Temporal.PlainDateTime.from('2015-06-18T23:59:59'), Buffer.from('7f5101163a0b', 'hex')],
-        [Temporal.PlainDateTime.from('2015-06-19T00:00:00'), Buffer.from('000000173a0b', 'hex')],
-        [Temporal.PlainDateTime.from('2015-06-19T23:59:59'), Buffer.from('7f5101173a0b', 'hex')],
-        [Temporal.PlainDateTime.from('2015-06-20T00:00:00'), Buffer.from('000000183a0b', 'hex')]
-      ] as [Temporal.PlainDateTime, Buffer][]) {
-        const buffer = serialize(TYPES.DateTime2, { value: value, scale: 0 }, options).data;
+        [new Date(2015, 5, 18, 23, 59, 59), Buffer.from('7f5101163a0b', 'hex')],
+        [new Date(2015, 5, 19, 0, 0, 0), Buffer.from('000000173a0b', 'hex')],
+        [new Date(2015, 5, 19, 23, 59, 59), Buffer.from('7f5101173a0b', 'hex')],
+        [new Date(2015, 5, 20, 0, 0, 0), Buffer.from('000000183a0b', 'hex')]
+      ] as [Date, Buffer][]) {
+        const buffer = serialize(TYPES.DateTime2, { value: value, scale: 0 }, optionsWithUTCFalse).data;
         assert.deepEqual(buffer, expectedBuffer);
       }
     });
@@ -434,14 +459,16 @@ describe('DateTime2', function() {
     });
   });
   describe('.validate', function() {
-    it('returns a RangeError for dates that are out of range', function() {
+    it('returns a TypeError for dates that are out of range', function() {
       assert.throws(() => {
-        TYPES.DateTime2.validate(new Temporal.PlainDateTime(0, 1, 1), undefined);
-      }, RangeError);
+        const testDate = new Date();
+        testDate.setFullYear(0);
+        TYPES.DateTime2.validate(testDate, undefined);
+      }, TypeError, 'Out of range.');
 
       assert.throws(() => {
-        TYPES.DateTime2.validate(new Temporal.PlainDateTime(10000, 1, 1), undefined);
-      }, RangeError);
+        TYPES.DateTime2.validate(new Date('Jan 1, 10000'), undefined);
+      }, TypeError, 'Out of range.');
     });
   });
 });
@@ -458,24 +485,24 @@ describe('DateTimeOffset', function() {
       assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: null, scale: 6 }, options).length, Buffer.from([0x00]));
       assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: null, scale: 7 }, options).length, Buffer.from([0x00]));
 
-      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56').toZonedDateTime('+00:00'), scale: 0 }, options).length, Buffer.from([0x08]));
-      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56').toZonedDateTime('+00:00'), scale: 1 }, options).length, Buffer.from([0x08]));
-      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56').toZonedDateTime('+00:00'), scale: 2 }, options).length, Buffer.from([0x08]));
-      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56').toZonedDateTime('+00:00'), scale: 3 }, options).length, Buffer.from([0x09]));
-      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56').toZonedDateTime('+00:00'), scale: 4 }, options).length, Buffer.from([0x09]));
-      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56').toZonedDateTime('+00:00'), scale: 5 }, options).length, Buffer.from([0x0A]));
-      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56').toZonedDateTime('+00:00'), scale: 6 }, options).length, Buffer.from([0x0A]));
-      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:56').toZonedDateTime('+00:00'), scale: 7 }, options).length, Buffer.from([0x0A]));
+      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: new Date(), scale: 0 }, options).length, Buffer.from([0x08]));
+      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: new Date(), scale: 1 }, options).length, Buffer.from([0x08]));
+      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: new Date(), scale: 2 }, options).length, Buffer.from([0x08]));
+      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: new Date(), scale: 3 }, options).length, Buffer.from([0x09]));
+      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: new Date(), scale: 4 }, options).length, Buffer.from([0x09]));
+      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: new Date(), scale: 5 }, options).length, Buffer.from([0x0A]));
+      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: new Date(), scale: 6 }, options).length, Buffer.from([0x0A]));
+      assert.deepEqual(serialize(TYPES.DateTimeOffset, { value: new Date(), scale: 7 }, options).length, Buffer.from([0x0A]));
     });
   });
 
   describe('.writeValue data', function() {
-    it('correctly converts fixed-offset ZonedDateTime values', function() {
-      const value = Temporal.PlainDateTime.from('2014-02-14T18:00:00').toZonedDateTime('+00:00');
+    it('correctly converts `Date` values', function() {
+      const value = new Date(Date.UTC(2014, 1, 14, 17, 59, 59, 999));
       const expected = Buffer.from('20fd002d380b', 'hex');
       const parameterValue = { value, scale: 0 };
 
-      const buffer = serialize(TYPES.DateTimeOffset, parameterValue, options).data;
+      const buffer = serialize(TYPES.DateTimeOffset, parameterValue, optionsWithUTCTrue).data;
       assert.deepEqual(buffer.slice(0, 6), expected);
     });
 
@@ -484,7 +511,7 @@ describe('DateTimeOffset', function() {
       const expected = Buffer.from([]);
 
       const parameterValue = { value, scale: 0 };
-      const buffer = serialize(TYPES.DateTimeOffset, parameterValue, options).data;
+      const buffer = serialize(TYPES.DateTimeOffset, parameterValue, optionsWithUTCTrue).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -499,14 +526,16 @@ describe('DateTimeOffset', function() {
   });
 
   describe('.validate', function() {
-    it('returns a RangeError for dates that are out of range', function() {
+    it('returns a TypeError for dates that are out of range', function() {
       assert.throws(() => {
-        TYPES.DateTimeOffset.validate(new Temporal.PlainDateTime(0, 1, 1).toZonedDateTime('+00:00'), undefined);
-      }, RangeError);
+        const testDate = new Date();
+        testDate.setFullYear(0);
+        TYPES.DateTimeOffset.validate(testDate, undefined);
+      }, TypeError, 'Out of range.');
 
       assert.throws(() => {
-        TYPES.DateTimeOffset.validate(new Temporal.PlainDateTime(10000, 1, 1).toZonedDateTime('+00:00'), undefined);
-      }, RangeError);
+        TYPES.DateTimeOffset.validate(new Date('Jan 1, 10000'), undefined);
+      }, TypeError, 'Out of range.');
     });
   });
 });
@@ -545,7 +574,7 @@ describe('Decimal', function() {
       const type = TYPES.Decimal;
       const parameterValue = { value, precision, scale: 0 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -557,7 +586,7 @@ describe('Decimal', function() {
       const type = TYPES.Decimal;
       const parameterValue = { value, precision, scale: 0 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -569,7 +598,7 @@ describe('Decimal', function() {
       const type = TYPES.Decimal;
       const parameterValue = { value, precision, scale: 0 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -581,7 +610,7 @@ describe('Decimal', function() {
       const type = TYPES.Decimal;
       const parameterValue = { value, precision, scale: 0 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -597,7 +626,7 @@ describe('Decimal', function() {
 
       let buffer!: Buffer;
       assert.doesNotThrow(() => {
-        buffer = serialize(type, parameterValue, options).data;
+        buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       });
       assert.deepEqual(buffer, expected);
     });
@@ -606,7 +635,7 @@ describe('Decimal', function() {
       const parameterValue = { value: -3.4028234663852886e+38, precision: 7, scale: 4 };
 
       assert.throws(() => {
-        serialize(TYPES.Decimal, parameterValue, options).data;
+        serialize(TYPES.Decimal, parameterValue, optionsWithUTCFalse).data;
       }, RangeError, 'Value -3.4028234663852886e+38 is out of range for DECIMAL(7, 4).');
     });
   });
@@ -683,7 +712,7 @@ describe('Float', function() {
       const type = TYPES.Float;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -694,7 +723,7 @@ describe('Float', function() {
       const type = TYPES.Float;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -753,7 +782,7 @@ describe('Image', function() {
       const type = TYPES.Image;
       const parameterValue = { value, length: 100 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, value);
     });
 
@@ -764,7 +793,7 @@ describe('Image', function() {
       const type = TYPES.Image;
       const parameterValue = { value, length: -1 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -796,7 +825,7 @@ describe('Int', function() {
       const type = TYPES.Int;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -807,7 +836,7 @@ describe('Int', function() {
       const type = TYPES.Int;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -857,7 +886,7 @@ describe('Money', function() {
       const type = TYPES.Money;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -868,7 +897,7 @@ describe('Money', function() {
       const type = TYPES.Money;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -918,7 +947,7 @@ describe('NChar', function() {
       const type = TYPES.NChar;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, value);
     });
 
@@ -929,7 +958,7 @@ describe('NChar', function() {
       const type = TYPES.NChar;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -979,7 +1008,7 @@ describe('Numeric', function() {
       const type = TYPES.Numeric;
       const parameterValue = { value, precision, scale: 0 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -991,7 +1020,7 @@ describe('Numeric', function() {
       const type = TYPES.Numeric;
       const parameterValue = { value, precision, scale: 0 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1003,7 +1032,7 @@ describe('Numeric', function() {
       const type = TYPES.Numeric;
       const parameterValue = { value, precision, scale: 0 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1015,7 +1044,7 @@ describe('Numeric', function() {
       const type = TYPES.Numeric;
       const parameterValue = { value, precision, scale: 0 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1031,7 +1060,7 @@ describe('Numeric', function() {
 
       let buffer!: Buffer;
       assert.doesNotThrow(() => {
-        buffer = serialize(type, parameterValue, options).data;
+        buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       });
       assert.deepEqual(buffer, expected);
     });
@@ -1040,7 +1069,7 @@ describe('Numeric', function() {
       const parameterValue = { value: -3.4028234663852886e+38, precision: 7, scale: 4 };
 
       assert.throws(() => {
-        serialize(TYPES.Numeric, parameterValue, options).data;
+        serialize(TYPES.Numeric, parameterValue, optionsWithUTCFalse).data;
       }, RangeError, 'Value -3.4028234663852886e+38 is out of range for NUMERIC(7, 4).');
     });
   });
@@ -1092,7 +1121,7 @@ describe('NVarChar', function() {
       const type = TYPES.NVarChar;
       const parameterValue = { value, length };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1104,7 +1133,7 @@ describe('NVarChar', function() {
       const type = TYPES.NVarChar;
       const parameterValue = { value, length };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1117,7 +1146,7 @@ describe('NVarChar', function() {
       const type = TYPES.NVarChar;
       const parameterValue = { value, length: undefined };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1128,7 +1157,7 @@ describe('NVarChar', function() {
       const type = TYPES.NVarChar;
       const parameterValue = { value, length: NaN };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1140,7 +1169,7 @@ describe('NVarChar', function() {
       const type = TYPES.NVarChar;
       const parameterValue = { value, length };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1152,7 +1181,7 @@ describe('NVarChar', function() {
       const type = TYPES.NVarChar;
       const parameterValue = { value, length };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -1195,7 +1224,7 @@ describe('Real', function() {
       const type = TYPES.Real;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1206,7 +1235,7 @@ describe('Real', function() {
       const type = TYPES.Real;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -1226,19 +1255,19 @@ describe('SmallDateTime', function() {
   describe('.writeValue length field', function() {
     it('returns the correct data length', function() {
       assert.deepEqual(serialize(TYPES.SmallDateTime, { value: null }, options).length, Buffer.from([0x00]));
-      assert.deepEqual(serialize(TYPES.SmallDateTime, { value: Temporal.PlainDateTime.from('2024-01-15T12:34:00') }, options).length, Buffer.from([0x04]));
+      assert.deepEqual(serialize(TYPES.SmallDateTime, { value: new Date() }, options).length, Buffer.from([0x04]));
     });
   });
 
   describe('.writeValue data', function() {
     it('correctly converts dates during daylight savings period', function() {
       for (const [value, expectedNoOfDays] of [
-        [Temporal.PlainDateTime.from('2015-06-18T23:59:59'), 42172],
-        [Temporal.PlainDateTime.from('2015-06-19T00:00:00'), 42172],
-        [Temporal.PlainDateTime.from('2015-06-19T23:59:59'), 42173],
-        [Temporal.PlainDateTime.from('2015-06-20T00:00:00'), 42173]
+        [new Date(2015, 5, 18, 23, 59, 59), 42171],
+        [new Date(2015, 5, 19, 0, 0, 0), 42172],
+        [new Date(2015, 5, 19, 23, 59, 59), 42172],
+        [new Date(2015, 5, 20, 0, 0, 0), 42173]
       ]) {
-        const buffer = serialize(TYPES.SmallDateTime, { value }, options).data;
+        const buffer = serialize(TYPES.SmallDateTime, { value }, optionsWithUTCFalse).data;
 
         assert.strictEqual(buffer.readUInt16LE(0), expectedNoOfDays);
       }
@@ -1255,18 +1284,18 @@ describe('SmallDateTime', function() {
   });
 
   describe('.validate', function() {
-    it('returns a RangeError for dates that are out of range', function() {
+    it('returns a TypeError for dates that are out of range', function() {
       assert.throws(() => {
-        TYPES.SmallDateTime.validate(new Temporal.PlainDateTime(1889, 12, 31), undefined);
-      }, RangeError);
+        TYPES.SmallDateTime.validate(new Date('Dec 31, 1889'), undefined);
+      }, TypeError, 'Out of range.');
 
       assert.throws(() => {
-        TYPES.SmallDateTime.validate(new Temporal.PlainDateTime(2080, 1, 1), undefined);
-      }, RangeError);
+        TYPES.SmallDateTime.validate(new Date('Jan 1, 2080'), undefined);
+      }, TypeError, 'Out of range.');
 
       assert.throws(() => {
-        TYPES.SmallDateTime.validate(new Temporal.PlainDateTime(2079, 6, 7), undefined);
-      }, RangeError);
+        TYPES.SmallDateTime.validate(new Date('June 7, 2079'), undefined);
+      }, TypeError, 'Out of range.');
     });
   });
 });
@@ -1287,7 +1316,7 @@ describe('SmallInt', function() {
       const type = TYPES.SmallInt;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1298,7 +1327,7 @@ describe('SmallInt', function() {
       const type = TYPES.SmallInt;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -1348,7 +1377,7 @@ describe('SmallMoney', function() {
       const type = TYPES.SmallMoney;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1359,7 +1388,7 @@ describe('SmallMoney', function() {
       const type = TYPES.SmallMoney;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1409,7 +1438,7 @@ describe('Text', function() {
       const type = TYPES.Text;
       const parameterValue = { value, length: 15 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1420,7 +1449,7 @@ describe('Text', function() {
       const type = TYPES.Text;
       const parameterValue = { value, length: -1 };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -1448,34 +1477,45 @@ describe('Time', function() {
       assert.deepEqual(serialize(TYPES.Time, { value: null, scale: 6 }, options).length, Buffer.from([0x00]));
       assert.deepEqual(serialize(TYPES.Time, { value: null, scale: 7 }, options).length, Buffer.from([0x00]));
 
-      assert.deepEqual(serialize(TYPES.Time, { value: Temporal.PlainTime.from('12:34:56'), scale: 0 }, options).length, Buffer.from([0x03]));
-      assert.deepEqual(serialize(TYPES.Time, { value: Temporal.PlainTime.from('12:34:56'), scale: 1 }, options).length, Buffer.from([0x03]));
-      assert.deepEqual(serialize(TYPES.Time, { value: Temporal.PlainTime.from('12:34:56'), scale: 2 }, options).length, Buffer.from([0x03]));
-      assert.deepEqual(serialize(TYPES.Time, { value: Temporal.PlainTime.from('12:34:56'), scale: 3 }, options).length, Buffer.from([0x04]));
-      assert.deepEqual(serialize(TYPES.Time, { value: Temporal.PlainTime.from('12:34:56'), scale: 4 }, options).length, Buffer.from([0x04]));
-      assert.deepEqual(serialize(TYPES.Time, { value: Temporal.PlainTime.from('12:34:56'), scale: 5 }, options).length, Buffer.from([0x05]));
-      assert.deepEqual(serialize(TYPES.Time, { value: Temporal.PlainTime.from('12:34:56'), scale: 6 }, options).length, Buffer.from([0x05]));
-      assert.deepEqual(serialize(TYPES.Time, { value: Temporal.PlainTime.from('12:34:56'), scale: 7 }, options).length, Buffer.from([0x05]));
+      assert.deepEqual(serialize(TYPES.Time, { value: new Date(), scale: 0 }, options).length, Buffer.from([0x03]));
+      assert.deepEqual(serialize(TYPES.Time, { value: new Date(), scale: 1 }, options).length, Buffer.from([0x03]));
+      assert.deepEqual(serialize(TYPES.Time, { value: new Date(), scale: 2 }, options).length, Buffer.from([0x03]));
+      assert.deepEqual(serialize(TYPES.Time, { value: new Date(), scale: 3 }, options).length, Buffer.from([0x04]));
+      assert.deepEqual(serialize(TYPES.Time, { value: new Date(), scale: 4 }, options).length, Buffer.from([0x04]));
+      assert.deepEqual(serialize(TYPES.Time, { value: new Date(), scale: 5 }, options).length, Buffer.from([0x05]));
+      assert.deepEqual(serialize(TYPES.Time, { value: new Date(), scale: 6 }, options).length, Buffer.from([0x05]));
+      assert.deepEqual(serialize(TYPES.Time, { value: new Date(), scale: 7 }, options).length, Buffer.from([0x05]));
     });
   });
   describe('.writeValue data', function() {
-    it('correctly converts exact sub-millisecond PlainTime values', function() {
+    // Test rounding of nanosecondDelta
+    it('correctly converts `Date` values with a `nanosecondDelta` property', function() {
       const type = TYPES.Time;
+      // Date with nanosecondDelta is an extended Date type used by the library for sub-millisecond precision
+      interface DateWithNanosecondDelta extends Date {
+        nanosecondDelta: number;
+      }
       interface TimeTestCase {
-        value: Temporal.PlainTime;
+        value: DateWithNanosecondDelta;
         scale: number;
         expectedBuffer: Buffer;
       }
 
+      const createTestDate = (date: Date, nanosecondDelta: number): DateWithNanosecondDelta => {
+        const d = date as DateWithNanosecondDelta;
+        d.nanosecondDelta = nanosecondDelta;
+        return d;
+      };
+
       const testCases: TimeTestCase[] = [
-        { value: Temporal.PlainTime.from('17:20:03.5036264'), scale: 7, expectedBuffer: Buffer.from('68fc624b91', 'hex') },
-        { value: Temporal.PlainTime.from('01:31:04.0124612'), scale: 7, expectedBuffer: Buffer.from('c422ceb80c', 'hex') },
-        { value: Temporal.PlainTime.from('12:52:28.3737118'), scale: 7, expectedBuffer: Buffer.from('1e94c8e96b', 'hex') }
+        { value: createTestDate(new Date(2017, 6, 29, 17, 20, 3, 503), 0.0006264), scale: 7, expectedBuffer: Buffer.from('68fc624b91', 'hex') },
+        { value: createTestDate(new Date(2017, 9, 1, 1, 31, 4, 12), 0.0004612), scale: 7, expectedBuffer: Buffer.from('c422ceb80c', 'hex') },
+        { value: createTestDate(new Date(2017, 7, 3, 12, 52, 28, 373), 0.0007118), scale: 7, expectedBuffer: Buffer.from('1e94c8e96b', 'hex') }
       ];
 
       for (const { value, scale, expectedBuffer } of testCases) {
         const parameter = { value, scale };
-        const buffer = serialize(type, parameter, options).data;
+        const buffer = serialize(type, parameter, optionsWithUTCFalse).data;
         assert.deepEqual(buffer, expectedBuffer);
       }
     });
@@ -1508,7 +1548,7 @@ describe('TinyInt', function() {
       const type = TYPES.TinyInt;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1519,7 +1559,7 @@ describe('TinyInt', function() {
       const type = TYPES.TinyInt;
       const parameterValue = { value };
 
-      const buffer = serialize(type, parameterValue, options).data;
+      const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -1600,13 +1640,13 @@ describe('TVP', function() {
       };
       const expected = Buffer.from('01000000000000002604000001040f00000000', 'hex');
 
-      assert.deepEqual(await write({ value }, options), expected);
+      assert.deepEqual(await write({ value }, optionsWithUTCFalse), expected);
     });
 
     it('writes `null` values as a null table', async function() {
       const expected = Buffer.from([0xFF, 0xFF, 0x00, 0x00]);
 
-      assert.deepEqual(await write({ value: null }, options), expected);
+      assert.deepEqual(await write({ value: null }, optionsWithUTCFalse), expected);
     });
   });
 
@@ -1635,7 +1675,7 @@ describe('UniqueIdentifier', function() {
       const expected = Buffer.from('34ae62e0e56df3478ba329d25f77e71a', 'hex');
       const parameterValue = { value };
 
-      const buffer = serialize(TYPES.UniqueIdentifier, parameterValue, options).data;
+      const buffer = serialize(TYPES.UniqueIdentifier, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1645,7 +1685,7 @@ describe('UniqueIdentifier', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value };
 
-      const buffer = serialize(TYPES.UniqueIdentifier, parameterValue, options).data;
+      const buffer = serialize(TYPES.UniqueIdentifier, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -1693,7 +1733,7 @@ describe('VarBinary', function() {
       ];
       for (const { value, length, expected } of testCases) {
         const parameterValue = { value, length };
-        const buffer = serialize(TYPES.VarBinary, parameterValue, options).data;
+        const buffer = serialize(TYPES.VarBinary, parameterValue, optionsWithUTCFalse).data;
         assert.deepEqual(buffer, expected);
       }
     });
@@ -1704,7 +1744,7 @@ describe('VarBinary', function() {
       ];
       for (const { value, length, expected } of testCases) {
         const parameterValue = { value, length };
-        const buffer = serialize(TYPES.VarBinary, parameterValue, options).data;
+        const buffer = serialize(TYPES.VarBinary, parameterValue, optionsWithUTCFalse).data;
         assert.deepEqual(buffer, expected);
       }
     });
@@ -1715,7 +1755,7 @@ describe('VarBinary', function() {
       const expected = Buffer.from('3100', 'hex');
       const parameterValue = { value, length };
 
-      const buffer = serialize(TYPES.VarBinary, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarBinary, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1725,7 +1765,7 @@ describe('VarBinary', function() {
       const expected = Buffer.from('02000000310000000000', 'hex');
       const parameterValue = { value, length };
 
-      const buffer = serialize(TYPES.VarBinary, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarBinary, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1736,7 +1776,7 @@ describe('VarBinary', function() {
       const expected = Buffer.from('02000000123400000000', 'hex');
       const parameterValue = { value, length: undefined };
 
-      const buffer = serialize(TYPES.VarBinary, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarBinary, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1745,7 +1785,7 @@ describe('VarBinary', function() {
       const expected = Buffer.from('02000000123400000000', 'hex');
       const parameterValue = { value, length: NaN };
 
-      const buffer = serialize(TYPES.VarBinary, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarBinary, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1755,7 +1795,7 @@ describe('VarBinary', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value, length };
 
-      const buffer = serialize(TYPES.VarBinary, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarBinary, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1765,7 +1805,7 @@ describe('VarBinary', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value, length };
 
-      const buffer = serialize(TYPES.VarBinary, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarBinary, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });
@@ -1809,7 +1849,7 @@ describe('VarChar', function() {
       const expected = Buffer.from('68656c6c6f20776f726c64', 'hex');
       const parameterValue = { value, length };
 
-      const buffer = serialize(TYPES.VarChar, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarChar, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1819,7 +1859,7 @@ describe('VarChar', function() {
       const expected = Buffer.from('0b00000068656c6c6f20776f726c6400000000', 'hex');
       const parameterValue = { value, length };
 
-      const buffer = serialize(TYPES.VarChar, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarChar, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1829,7 +1869,7 @@ describe('VarChar', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value, length };
 
-      const buffer = serialize(TYPES.VarChar, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarChar, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
 
@@ -1839,7 +1879,7 @@ describe('VarChar', function() {
       const expected = Buffer.from([]);
       const parameterValue = { value, length };
 
-      const buffer = serialize(TYPES.VarChar, parameterValue, options).data;
+      const buffer = serialize(TYPES.VarChar, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
   });

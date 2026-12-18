@@ -323,7 +323,7 @@ class BulkLoad extends EventEmitter {
       throw new Error('Columns cannot be added to bulk insert after execution has started.');
     }
 
-    if (isTemporalType(type.name)) {
+    if (this.options.useTemporal && isTemporalType(type.name)) {
       throw new TypeError('Temporal bulk-load columns are not supported.');
     }
 

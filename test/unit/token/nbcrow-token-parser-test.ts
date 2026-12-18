@@ -8,6 +8,7 @@ import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracki
 import { Collation } from '../../../src/collation';
 
 const options = {
+  useUTC: false,
   tdsVersion: '7_2'
 } as ParserOptions;
 

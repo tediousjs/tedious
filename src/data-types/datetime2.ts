@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { resolveTemporal, writeTemporal, validateTemporalScale } from './temporal';
+import { daysSinceYearOne, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
 
 const DateTime2: DataType & { resolveScale: NonNullable<DataType['resolveScale']> } = {
   id: 0x2A,
@@ -11,7 +11,13 @@ const DateTime2: DataType & { resolveScale: NonNullable<DataType['resolveScale']
   },
 
   resolveScale: function(parameter) {
-    return validateTemporalScale(parameter.scale == null ? 7 : parameter.scale);
+    if (parameter.scale != null) {
+      return parameter.scale;
+    } else if (parameter.value === null) {
+      return 0;
+    } else {
+      return 7;
+    }
   },
 
   writeTypeInfo(buffer, parameter) {
@@ -19,12 +25,50 @@ const DateTime2: DataType & { resolveScale: NonNullable<DataType['resolveScale']
     buffer.writeUInt8(parameter.scale!);
   },
 
-  writeValue(buffer, parameter) {
-    writeTemporal(buffer, parameter, 'DateTime2');
+  writeValue(buffer, parameter, options) {
+    if (options.useTemporal) {
+      writeTemporal(buffer, parameter, 'DateTime2');
+      return;
+    }
+
+    const value = parameter.value as TemporalValue | null;
+    if (value == null) {
+      buffer.writeUInt8(0x00);
+      return;
+    }
+
+    buffer.writeUInt8(timeLength(parameter.scale) + 3);
+    writeTimeOfDay(buffer, value, parameter.scale!, options.useUTC);
+    buffer.writeUInt24LE(daysSinceYearOne(value, options.useUTC));
   },
 
-  validate(value: unknown) {
-    return resolveTemporal('DateTime2', value).value;
+  validate: function(value: any, collation, options): null | number {
+    if (value == null) {
+      return null;
+    }
+
+    if (!(value instanceof Date)) {
+      value = new Date(Date.parse(value));
+    }
+
+    value = value as Date;
+
+    let year;
+    if (options && options.useUTC) {
+      year = value.getUTCFullYear();
+    } else {
+      year = value.getFullYear();
+    }
+
+    if (year < 1 || year > 9999) {
+      throw new TypeError('Out of range.');
+    }
+
+    if (isNaN(value)) {
+      throw new TypeError('Invalid date.');
+    }
+
+    return value;
   }
 };
 

@@ -9,8 +9,8 @@ import { type ParserOptions } from '../../src/token/stream-parser';
 import { readValue } from '../../src/value-parser';
 import WritableTrackingBuffer from '../../src/tracking-buffer/writable-tracking-buffer';
 
-const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
-const parserOptions = {} as ParserOptions;
+const options = { tdsVersion: '7_4', useTemporal: true } as InternalConnectionOptions;
+const parserOptions = { useTemporal: true } as ParserOptions;
 const ticks = 452967891011; // 12:34:56.7891011 at scale 7.
 const days = (Date.parse('2024-01-15T00:00:00Z') - Date.parse('2000-01-01T00:00:00Z')) / 86400000 + 730119;
 
@@ -103,7 +103,7 @@ describe('Temporal wire fidelity regressions', function() {
         const { readValue } = require('./src/value-parser');
         const BufferWriter = require('./src/tracking-buffer/writable-tracking-buffer');
         const source = Buffer.from('${source.toString('hex')}', 'hex');
-        const options = { tdsVersion: '7_4' };
+        const options = { tdsVersion: '7_4', useTemporal: true };
         const value = readValue(source, 0, { type: TYPES.DateTimeOffset, scale: 7 }, options).value;
         const resolved = resolveParameter({ type: TYPES.DateTimeOffset, name: 'p', value, scale: 7, output: false }, undefined, options);
         const writer = new BufferWriter();

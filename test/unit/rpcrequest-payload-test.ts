@@ -95,7 +95,7 @@ async function collect(iterable: Iterable<Buffer> | AsyncIterable<Buffer>) {
 }
 
 function parameters(withCollation: boolean): Parameter[] {
-  const date = Temporal.PlainDateTime.from('2024-02-29T13:37:42.123');
+  const date = new Date(Date.UTC(2024, 1, 29, 13, 37, 42, 123));
   // These types need a collation to validate their values.
   const collated: Parameter[] = withCollation ? [
     { type: TYPES.VarChar, name: 'varchar', value: 'hello', output: false },
@@ -135,10 +135,10 @@ function parameters(withCollation: boolean): Parameter[] {
     { type: TYPES.DateTime, name: 'datetime', value: date, output: false },
     { type: TYPES.SmallDateTime, name: 'smalldatetime', value: date, output: false },
     { type: TYPES.DateTime2, name: 'datetime2', value: date, scale: 7, output: false },
-    { type: TYPES.DateTime2, name: 'datetime2s0', value: date.with({ millisecond: 0 }), scale: 0, output: false },
-    { type: TYPES.DateTimeOffset, name: 'dto', value: date.toZonedDateTime('+05:30'), output: false },
-    { type: TYPES.Date, name: 'date', value: date.toPlainDate(), output: false },
-    { type: TYPES.Time, name: 'time', value: date.toPlainTime(), scale: 3, output: false },
+    { type: TYPES.DateTime2, name: 'datetime2s0', value: date, scale: 0, output: false },
+    { type: TYPES.DateTimeOffset, name: 'dto', value: date, output: false },
+    { type: TYPES.Date, name: 'date', value: date, output: false },
+    { type: TYPES.Time, name: 'time', value: date, scale: 3, output: false },
     { type: TYPES.TVP, name: 'tvp', value: { name: 'TestType', columns: [{ name: 'id', type: TYPES.Int }, { name: 'name', type: TYPES.NVarChar, length: 20 }], rows: [[1, 'one'], [2, 'two']] }, output: false },
     { type: TYPES.TVP, name: 'tvpNull', value: null, output: false }
   ];
@@ -151,9 +151,8 @@ describe('RpcRequestPayload', function() {
     for (const [label, useCollation] of [['without a collation', false], ['with a collation', true]] as const) {
       for (const procedure of ['sp_test', 10] as const) {
         it(`serializes ${typeof procedure === 'string' ? 'a named procedure' : 'a procedure id'} on TDS ${tdsVersion} ${label} exactly as before`, async function() {
-          const options = { tdsVersion } as InternalConnectionOptions;
-          const params = parameters(useCollation).filter((parameter) => tdsVersion >= '7_3_A' ||
-            ![TYPES.Date, TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset, TYPES.DateTime, TYPES.SmallDateTime].includes(parameter.type));
+          const options = { tdsVersion, useUTC: true } as InternalConnectionOptions;
+          const params = parameters(useCollation);
 
           const expected = await collect(referencePayload(procedure, params, options, useCollation ? collation : undefined));
 
@@ -167,7 +166,7 @@ describe('RpcRequestPayload', function() {
   }
 
   it('serializes each parameter individually exactly as before', async function() {
-    const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
+    const options = { tdsVersion: '7_4', useUTC: true } as InternalConnectionOptions;
 
     for (const parameter of parameters(true)) {
       const expected = await collect(referencePayload('p', [parameter], options, collation));
@@ -177,7 +176,7 @@ describe('RpcRequestPayload', function() {
   });
 
   it('passes large values through by reference', async function() {
-    const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
+    const options = { tdsVersion: '7_4', useUTC: true } as InternalConnectionOptions;
     const value = Buffer.alloc(1024 * 1024, 0x42);
     const resolved = resolveParameter({ type: TYPES.VarBinary, name: 'blob', value, output: false }, undefined, options);
 
@@ -185,7 +184,7 @@ describe('RpcRequestPayload', function() {
   });
 
   it('reports serialization errors as InputError naming the parameter', async function() {
-    const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
+    const options = { tdsVersion: '7_4', useUTC: true } as InternalConnectionOptions;
     // A type whose value write fails.
     const type: DataType = {
       ...TYPES.Int,
@@ -206,7 +205,7 @@ describe('RpcRequestPayload', function() {
   });
 
   it('rejects oversized Binary TVP cells without silently truncating them', async function() {
-    const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
+    const options = { tdsVersion: '7_4', useUTC: true } as InternalConnectionOptions;
     const resolved = resolveParameter({
       type: TYPES.TVP, name: 'tvp', output: false,
       value: {
@@ -230,7 +229,7 @@ describe('RpcRequestPayload', function() {
   });
 
   it('reports the column and row for a VECTOR TVP write error', async function() {
-    const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
+    const options = { tdsVersion: '7_4', useUTC: true } as InternalConnectionOptions;
     const resolved = resolveParameter({
       type: TYPES.TVP, name: 'tvp', output: false,
       value: {
@@ -350,8 +349,8 @@ describe('TVP prepared parameter compatibility', function() {
   });
 
   for (const method of ['prepare', 'execute'] as const) {
-    it(`rejects temporal-column TVPs before ${method} dispatch or row consumption`, async function() {
-      const connection = new Connection({ server: 'unused', options: {} });
+    it(`rejects temporal-column TVPs before ${method} dispatch or row consumption when useTemporal is enabled`, async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
       const send = sinon.stub(connection, 'makeRequest');
       try {
         for (const type of [TYPES.Date, TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset, TYPES.DateTime, TYPES.SmallDateTime]) {

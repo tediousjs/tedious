@@ -22,7 +22,7 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
   beforeEach(async function() {
     connection = new Connection({
       ...defaultConfig,
-      options: { ...defaultConfig.options, debug: debugOptionsFromEnv(), tdsVersion }
+      options: { ...defaultConfig.options, debug: debugOptionsFromEnv(), tdsVersion, useTemporal: true }
     });
     await new Promise<void>((resolve, reject) => connection.connect((error) => (error ? reject(error) : resolve())));
     assert.strictEqual(connection.config.options.tdsVersion, tdsVersion, 'the requested TDS version was negotiated');

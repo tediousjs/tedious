@@ -251,7 +251,7 @@ describe('Executing a request with an abort signal', function() {
       });
     }
 
-    function connect(options: { requestTimeout?: number } = {}) {
+    function connect(options: { requestTimeout?: number, useTemporal?: boolean } = {}) {
       return new Connection({
         server: (server.address() as net.AddressInfo).address,
         options: {
@@ -277,8 +277,54 @@ describe('Executing a request with an abort signal', function() {
         }
       });
 
-      it('fails and discards the connection when decoding a non-null temporal row', async function() {
+      async function respondWithDateRow({ expectMessage, respond }: MockSession) {
+        await expectMessage(0x01);
+        assert.isTrue(Reflect.deleteProperty(globalThis, 'Temporal'));
+        assert.isUndefined(globalThis.Temporal);
+        respond(Buffer.concat([
+          Buffer.from([
+            0x81, 0x01, 0x00, // COLMETADATA: one column.
+            0x00, 0x00, 0x00, 0x00, // UserType.
+            0x00, 0x00, // Flags.
+            0x28, // DATE.
+            0x01, 0x64, 0x00, // Column name: d.
+            0xd1, 0x03, 0x00, 0x00, 0x00 // ROW: 0001-01-01.
+          ]),
+          buildDoneToken(0x0000)
+        ]));
+      }
+
+      it('decodes the row as a Date when useTemporal is not enabled', async function() {
         const connection = connect();
+        const { promise: completed, resolve, reject } = Promise.withResolvers<unknown>();
+
+        serve(respondWithDateRow, reject);
+
+        try {
+          connection.connect((error) => {
+            if (error) {
+              reject(error);
+              return;
+            }
+            let value: unknown;
+            const request = new Request("SELECT CAST('00010101' AS date) AS d", (error) => {
+              error ? reject(error) : resolve(value);
+            });
+            request.on('row', (columns) => { value = columns[0].value; });
+            connection.execSqlBatch(request);
+          });
+
+          const value = await completed;
+          assert.instanceOf(value, Date);
+          assert.deepEqual([(value as Date).getUTCFullYear(), (value as Date).getUTCMonth(), (value as Date).getUTCDate()], [1, 0, 1]);
+          assert.isFalse(connection.closed);
+        } finally {
+          connection.close();
+        }
+      });
+
+      it('fails and discards the connection when decoding a non-null temporal row with useTemporal enabled', async function() {
+        const connection = connect({ useTemporal: true });
         const connectionErrors: Error[] = [];
         const requestErrors: Array<Error | null | undefined> = [];
         let rows = 0;
@@ -287,22 +333,7 @@ describe('Executing a request with an abort signal', function() {
 
         connection.on('error', (error) => connectionErrors.push(error));
         connection.once('end', resolve);
-        serve(async ({ expectMessage, respond }) => {
-          await expectMessage(0x01);
-          assert.isTrue(Reflect.deleteProperty(globalThis, 'Temporal'));
-          assert.isUndefined(globalThis.Temporal);
-          respond(Buffer.concat([
-            Buffer.from([
-              0x81, 0x01, 0x00, // COLMETADATA: one column.
-              0x00, 0x00, 0x00, 0x00, // UserType.
-              0x00, 0x00, // Flags.
-              0x28, // DATE.
-              0x01, 0x64, 0x00, // Column name: d.
-              0xd1, 0x03, 0x00, 0x00, 0x00 // ROW: 0001-01-01.
-            ]),
-            buildDoneToken(0x0000)
-          ]));
-        }, reject);
+        serve(respondWithDateRow, reject);
 
         try {
           connection.connect((error) => {
