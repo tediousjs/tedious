@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events';
 import WritableTrackingBuffer from './tracking-buffer/writable-tracking-buffer';
 import Connection, { type InternalConnectionOptions } from './connection';
+import { isTemporalType } from './data-types/temporal';
 
 import { TYPE as TOKEN_TYPE } from './token/token';
 
@@ -320,6 +321,10 @@ class BulkLoad extends EventEmitter {
   addColumn(name: string, type: DataType, { output = false, length, precision, scale, baseType, objName = name, nullable = true }: ColumnOptions) {
     if (this.executionStarted) {
       throw new Error('Columns cannot be added to bulk insert after execution has started.');
+    }
+
+    if (this.options.useTemporal && isTemporalType(type.name)) {
+      throw new TypeError('Temporal bulk-load columns are not supported.');
     }
 
     const column: Column = {

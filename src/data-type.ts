@@ -43,6 +43,7 @@ import { type CryptoMetadata } from './always-encrypted/types';
 import { type InternalConnectionOptions } from './connection';
 import { Collation } from './collation';
 import WritableTrackingBuffer from './tracking-buffer/writable-tracking-buffer';
+import { isTemporalType, resolveTemporal } from './data-types/temporal';
 
 export interface Parameter {
   type: DataType;
@@ -142,6 +143,16 @@ export interface ResolvedParameter {
  */
 export function resolveParameter(parameter: Parameter, collation: Collation | undefined, options: InternalConnectionOptions): ResolvedParameter {
   const type = parameter.type;
+
+  if (options.useTemporal && isTemporalType(type.name)) {
+    if (options.tdsVersion < '7_3_A') {
+      throw new TypeError('Exact temporal parameters require TDS 7.3.A or later.');
+    }
+    if (parameter.cryptoMetadata || parameter.forceEncrypt || options.columnEncryptionSetting) {
+      throw new TypeError('Encrypted temporal parameters are not supported.');
+    }
+    return { name: parameter.name, output: parameter.output, type, data: resolveTemporal(type.name, parameter.value, parameter.scale) };
+  }
 
   if (type.resolve) {
     return { name: parameter.name, output: parameter.output, type, data: type.resolve(parameter, collation, options) };

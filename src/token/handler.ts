@@ -82,6 +82,25 @@ export const azureActiveDirectoryPasswordDeprecationWarning = {
   }
 };
 
+/**
+ * @private
+ */
+export const useUTCDeprecationWarning = {
+  emitted: false,
+
+  emit() {
+    if (this.emitted) {
+      return;
+    }
+    this.emitted = true;
+
+    process.emitWarning(
+      'The `useUTC` connection option has no effect when `useTemporal` is enabled, because Temporal date and time values do not need a time zone conversion. It will be removed when Temporal becomes the default.',
+      { type: 'DeprecationWarning', code: 'TEDIOUS_DEP_USE_UTC' }
+    );
+  }
+};
+
 export class TokenHandler {
   onInfoMessage(token: InfoMessageToken) {
     throw new UnexpectedTokenError(this, token);
