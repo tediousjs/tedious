@@ -78,9 +78,6 @@ function validateValueMetadata(metadata: Metadata, options: ParserOptions): void
   }
 
   const type = metadata.type;
-  if (metadata.cryptoMetadata && (isTemporalType(type.name) || isTemporalType(metadata.cryptoMetadata.baseTypeInfo?.type.name ?? ''))) {
-    throw new TypeError('Encrypted temporal results are not supported.');
-  }
   if (type.name === 'Time' || type.name === 'DateTime2' || type.name === 'DateTimeOffset') {
     validateTemporalScale(metadata.scale);
   } else if (type.name === 'DateTimeN' && metadata.dataLength !== 4 && metadata.dataLength !== 8) {

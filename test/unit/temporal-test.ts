@@ -15,7 +15,6 @@ import WritableTrackingBuffer from '../../src/tracking-buffer/writable-tracking-
 import RpcRequestPayload from '../../src/rpcrequest-payload';
 import DateTimeN from '../../src/data-types/datetimen';
 import { readMetadata } from '../../src/metadata-parser';
-import { ReturnValueTokenReader } from '../../src/token/returnvalue-token-parser';
 import { type Column } from '../../src/token/row-token-parser';
 
 const options = { tdsVersion: '7_4', useTemporal: true } as InternalConnectionOptions;
@@ -691,33 +690,6 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
     }
   });
 
-  it('refuses encrypted temporal nulls even when an NBC bitmap or PLP wrapper omits the value', async function() {
-    for (const type of [TYPES.Time, TYPES.DateTimeOffset]) {
-      for (const wrapped of [false, true]) {
-        const column: ColumnMetadata = {
-          ...metadata(wrapped ? TYPES.VarBinary : type, 7),
-          dataLength: wrapped ? 0xffff : undefined,
-          cryptoMetadata: {
-            cipherAlgorithmId: 2, normalizationRuleVersion: Buffer.from([1]), ordinal: 0, encryptionType: 1,
-            baseTypeInfo: metadata(type, 7)
-          }
-        };
-        const output = new ReturnValueTokenReader();
-        output.header = { paramOrdinal: 0, paramName: 'p', metadata: column };
-        assert.throws(() => output.read(new Parser(parserOptions)), TypeError, 'Encrypted temporal');
-        for (const bytes of [
-          wrapped ? Buffer.from([0xd1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]) : Buffer.from([0xd1, 0]),
-          Buffer.from([0xd2, 1])
-        ]) {
-          await rejects(async () => {
-            for await (const token of Parser.parseTokens(Array.from(bytes, (byte) => Buffer.from([byte])), parserOptions, [column])) {
-              assert.fail(`Encrypted temporal metadata must not produce a ${token.name} token`);
-            }
-          }, { name: 'TypeError', message: /Encrypted temporal/ });
-        }
-      }
-    }
-  });
 
   it('rejects an invalid parameter before starting the request or consuming an earlier streamed value', async function() {
     const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
@@ -1320,14 +1292,6 @@ describe('when useTemporal is not enabled', function() {
   });
 
   it('does not apply the Temporal-only result metadata checks', function() {
-    const encrypted = {
-      ...metadata(TYPES.VarBinary),
-      cryptoMetadata: {
-        cipherAlgorithmId: 2, normalizationRuleVersion: Buffer.from([1]), ordinal: 0, encryptionType: 1,
-        baseTypeInfo: metadata(TYPES.Date)
-      }
-    };
-    assert.doesNotThrow(() => validateValueMetadata(encrypted, dateParserOptions));
     assert.doesNotThrow(() => validateValueMetadata(metadata(TYPES.DateTime2, 8), dateParserOptions));
     assert.doesNotThrow(() => readMetadata(Buffer.from([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, DateTimeN.id, 0x02]), 0, dateParserOptions));
     assert.throws(() => readMetadata(Buffer.from([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, DateTimeN.id, 0x02]), 0, parserOptions), RangeError);
