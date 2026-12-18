@@ -3,7 +3,7 @@ import { DoneToken } from '../../../src/token/token';
 import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracking-buffer';
 import { assert } from 'chai';
 
-const options = { tdsVersion: '7_2', useUTC: false } as ParserOptions;
+const options = { tdsVersion: '7_2' } as ParserOptions;
 
 function parse(status: number, curCmd: number, doneRowCount: number) {
   const doneRowCountLow = doneRowCount % 0x100000000;

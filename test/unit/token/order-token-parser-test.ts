@@ -3,7 +3,7 @@ import { OrderToken } from '../../../src/token/token';
 import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracking-buffer';
 import { assert } from 'chai';
 
-const options = { tdsVersion: '7_2', useUTC: false } as ParserOptions;
+const options = { tdsVersion: '7_2' } as ParserOptions;
 
 describe('Order Token Parser', function() {
   it('should have one column', async function() {

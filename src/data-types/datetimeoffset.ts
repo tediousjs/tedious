@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { daysSinceYearOne, timeLength, writeTimeOfDay, type TemporalValue } from './temporal';
+import { resolveTemporal, writeTemporal, validateTemporalScale } from './temporal';
 
 const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveScale']> } = {
   id: 0x2B,
@@ -9,13 +9,7 @@ const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveSc
     return 'datetimeoffset(' + (this.resolveScale(parameter)) + ')';
   },
   resolveScale: function(parameter) {
-    if (parameter.scale != null) {
-      return parameter.scale;
-    } else if (parameter.value === null) {
-      return 0;
-    } else {
-      return 7;
-    }
+    return validateTemporalScale(parameter.scale === undefined ? 7 : parameter.scale);
   },
 
   writeTypeInfo(buffer, parameter) {
@@ -24,45 +18,11 @@ const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveSc
   },
 
   writeValue(buffer, parameter) {
-    const value = parameter.value as TemporalValue | null;
-    if (value == null) {
-      buffer.writeUInt8(0x00);
-      return;
-    }
-
-    buffer.writeUInt8(timeLength(parameter.scale) + 5);
-    writeTimeOfDay(buffer, value, parameter.scale!, true);
-    buffer.writeUInt24LE(daysSinceYearOne(value, true));
-    buffer.writeInt16LE(-value.getTimezoneOffset());
+    writeTemporal(buffer, parameter, 'DateTimeOffset');
   },
 
-  validate: function(value: any, collation, options): null | number {
-    if (value == null) {
-      return null;
-    }
-
-    if (!(value instanceof Date)) {
-      value = new Date(Date.parse(value));
-    }
-
-    value = value as Date;
-
-    let year;
-    if (options && options.useUTC) {
-      year = value.getUTCFullYear();
-    } else {
-      year = value.getFullYear();
-    }
-
-    if (year < 1 || year > 9999) {
-      throw new TypeError('Out of range.');
-    }
-
-    if (isNaN(value)) {
-      throw new TypeError('Invalid date.');
-    }
-
-    return value;
+  validate(value: unknown) {
+    return resolveTemporal('DateTimeOffset', value).value;
   }
 };
 

@@ -3,7 +3,7 @@ import { SSPIToken } from '../../../src/token/token';
 import WriteBuffer from '../../../src/tracking-buffer/writable-tracking-buffer';
 import { assert } from 'chai';
 
-const options = { tdsVersion: '7_2', useUTC: false } as ParserOptions;
+const options = { tdsVersion: '7_2' } as ParserOptions;
 
 describe('sspi token parser', function() {
   it('should parse challenge', async function() {

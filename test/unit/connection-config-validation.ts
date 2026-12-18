@@ -1,5 +1,7 @@
 import { Connection } from '../../src/tedious';
+import { useUTCDeprecationWarning } from '../../src/token/handler';
 import { assert } from 'chai';
+import * as sinon from 'sinon';
 
 function ensureConnectionIsClosed(connection: Connection, callback: () => void) {
   if (connection.closed) {
@@ -18,6 +20,53 @@ describe('Connection configuration validation', function() {
     config = {};
     config.options = { encrypt: false };
     config.server = 'localhost';
+  });
+
+  describe('deprecated useUTC option', function() {
+    let emitWarning: sinon.SinonStub;
+    let previouslyEmitted: boolean;
+
+    beforeEach(function() {
+      previouslyEmitted = useUTCDeprecationWarning.emitted;
+      useUTCDeprecationWarning.emitted = false;
+      emitWarning = sinon.stub(process, 'emitWarning');
+    });
+
+    afterEach(function() {
+      emitWarning.restore();
+      useUTCDeprecationWarning.emitted = previouslyEmitted;
+    });
+
+    it('accepts a boolean and emits a deprecation warning once', function() {
+      for (const value of [true, false]) {
+        config.options.useUTC = value;
+        const connection = new Connection(config);
+        assert.notProperty(connection.config.options, 'useUTC');
+        ensureConnectionIsClosed(connection, () => {});
+      }
+      sinon.assert.calledOnceWithExactly(emitWarning, sinon.match(/useUTC/), { type: 'DeprecationWarning', code: 'TEDIOUS_DEP_USE_UTC' });
+    });
+
+    it('does not warn when the option is not set', function() {
+      const connection = new Connection(config);
+      ensureConnectionIsClosed(connection, () => {});
+      sinon.assert.notCalled(emitWarning);
+    });
+
+    it('treats an explicit undefined value as not set', function() {
+      config.options.useUTC = undefined;
+      const connection = new Connection(config);
+      ensureConnectionIsClosed(connection, () => {});
+      sinon.assert.notCalled(emitWarning);
+    });
+
+    it('rejects a non-boolean value', function() {
+      for (const value of [null, 1, 'true', {}]) {
+        config.options.useUTC = value;
+        assert.throws(() => new Connection(config), TypeError, 'The "config.options.useUTC" property must be of type boolean.');
+      }
+      sinon.assert.notCalled(emitWarning);
+    });
   });
 
   it('default transient retry interval', function() {

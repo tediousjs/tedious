@@ -33,7 +33,8 @@ import SqlBatchPayload from './sqlbatch-payload';
 import MessageIO from './message-io';
 import { Parser as TokenStreamParser } from './token/token-stream-parser';
 import { Transaction, ISOLATION_LEVEL, assertValidIsolationLevel } from './transaction';
-import { ConnectionError, RequestError } from './errors';
+import { ConnectionError, InputError, RequestError } from './errors';
+import { isTemporalType, hasTemporalColumns } from './data-types/temporal';
 import { connectInParallel, connectInSequence } from './connector';
 import { name as libraryName } from './library';
 import { versions } from './tds-versions';
@@ -50,7 +51,7 @@ import Procedures from './special-stored-procedure';
 
 import { version } from '../package.json';
 import { URL } from 'url';
-import { AttentionTokenHandler, azureActiveDirectoryPasswordDeprecationWarning, InitialSqlTokenHandler, Login7TokenHandler, RequestTokenHandler, TokenHandler } from './token/handler';
+import { AttentionTokenHandler, azureActiveDirectoryPasswordDeprecationWarning, InitialSqlTokenHandler, Login7TokenHandler, RequestTokenHandler, TokenHandler, useUTCDeprecationWarning } from './token/handler';
 
 type BeginTransactionCallback =
   /**
@@ -455,7 +456,6 @@ export interface InternalConnectionOptions {
   trustedServerNameAE: string | undefined;
   trustServerCertificate: boolean;
   useColumnNames: boolean;
-  useUTC: boolean;
   vectorTypeSupport: VectorTypeSupport;
   workstationId: undefined | string;
   lowerCaseGuids: boolean;
@@ -909,9 +909,8 @@ export interface ConnectionOptions {
   useColumnNames?: boolean;
 
   /**
-   * A boolean determining whether to pass time values in UTC or local time.
-   *
-   * (default: `true`).
+   * @deprecated Has no effect. Date and time values are represented as
+   * Temporal objects, which do not need a time zone conversion.
    */
   useUTC?: boolean;
 
@@ -1453,7 +1452,6 @@ class Connection extends EventEmitter {
         trustedServerNameAE: undefined,
         trustServerCertificate: false,
         useColumnNames: false,
-        useUTC: true,
         vectorTypeSupport: 'off',
         workstationId: undefined,
         lowerCaseGuids: false
@@ -1860,7 +1858,7 @@ class Connection extends EventEmitter {
           throw new TypeError('The "config.options.useUTC" property must be of type boolean.');
         }
 
-        this.config.options.useUTC = config.options.useUTC;
+        useUTCDeprecationWarning.emit();
       }
 
       if (config.options.workstationId !== undefined) {
@@ -2894,7 +2892,14 @@ class Connection extends EventEmitter {
    * @private
    */
   resolveRequestParameter(parameter: Parameter): ResolvedParameter {
-    return resolveParameter(parameter, this.databaseCollation, this.config.options);
+    try {
+      return resolveParameter(parameter, this.databaseCollation, this.config.options);
+    } catch (error) {
+      if (isTemporalType(parameter.type.name) || (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value))) {
+        throw new InputError(`Input parameter '${parameter.name}' could not be validated`, { cause: error });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -3008,10 +3013,13 @@ class Connection extends EventEmitter {
     }));
 
     if (request.parameters.length) {
+      const declarationParameters = request.parameters.map((parameter, index) => ({
+        ...parameter, scale: request.resolvedParameters[index].data.scale ?? parameter.scale
+      }));
       parameters.push(this.resolveRequestParameter({
         type: TYPES.NVarChar,
         name: 'params',
-        value: request.makeParamsParameter(request.parameters),
+        value: request.makeParamsParameter(declarationParameters),
         output: false,
         length: undefined,
         precision: undefined,
@@ -3241,8 +3249,27 @@ class Connection extends EventEmitter {
       scale: undefined
     }));
 
-    const declaration: { error?: RequestError } = {};
-    const params = request.parameters.length ? request.makeParamsParameter(request.parameters, (error) => {
+    const declaration: { error?: Error } = {};
+    let declarationParameters = request.parameters;
+    try {
+      declarationParameters = request.parameters.map((parameter) => {
+        if (isTemporalType(parameter.type.name)) {
+          const resolved = this.resolveRequestParameter({ ...parameter, value: null });
+          return { ...parameter, ...resolved.data };
+        }
+        if (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value)) {
+          this.resolveRequestParameter(parameter);
+        }
+        return parameter;
+      });
+    } catch (error) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      declaration.error = error;
+    }
+
+    const params = !declaration.error && declarationParameters.length ? request.makeParamsParameter(declarationParameters, (error) => {
       declaration.error = error;
     }) : null;
     if (declaration.error) {

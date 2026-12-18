@@ -15,7 +15,6 @@ import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracki
 import { Collation } from '../../../src/collation';
 
 const options = {
-  useUTC: false,
   tdsVersion: '7_2'
 } as ParserOptions;
 
@@ -1093,7 +1092,7 @@ describe('Row Token Parser', function() {
     // console.log(buffer)
 
     {
-      const parser = Parser.parseTokens([buffer.data], { ...options, useUTC: false }, colMetadata);
+      const parser = Parser.parseTokens([buffer.data], options, colMetadata);
 
       let result = await parser.next();
       assert.isFalse(result.done);
@@ -1102,8 +1101,8 @@ describe('Row Token Parser', function() {
       assert.instanceOf(token, RowToken);
       assert.strictEqual(token.columns.length, 1);
       assert.strictEqual(
-        token.columns[0].value.getTime(),
-        new Date('January 3, 1900 00:00:45').getTime()
+        token.columns[0].value.toString(),
+        '1900-01-03T00:00:45'
       );
 
       result = await parser.next();
@@ -1111,24 +1110,6 @@ describe('Row Token Parser', function() {
       assert.isTrue((await parser.next()).done);
     }
 
-    {
-      const parser = Parser.parseTokens([buffer.data], { ...options, useUTC: true }, colMetadata);
-
-      let result = await parser.next();
-      assert.isFalse(result.done);
-
-      const token = result.value;
-      assert.instanceOf(token, RowToken);
-      assert.strictEqual(token.columns.length, 1);
-      assert.strictEqual(
-        token.columns[0].value.getTime(),
-        new Date('January 3, 1900 00:00:45 GMT').getTime()
-      );
-
-      result = await parser.next();
-      assert.isTrue(result.done);
-      assert.isTrue((await parser.next()).done);
-    }
   });
 
   it('should parse datetimeN', async function() {
@@ -1138,7 +1119,7 @@ describe('Row Token Parser', function() {
       flags: 0,
       precision: undefined,
       scale: undefined,
-      dataLength: undefined,
+      dataLength: 8,
       schema: undefined,
       udtInfo: undefined,
       type: DateTimeN,
@@ -1462,27 +1443,24 @@ describe('Row Token Parser', function() {
 
     it('parses a Time value', async function() {
       // 1 second at scale 7.
-      const value = await parseVariant([0x08, 0x00, 0x00, 0x00, 0x29, 0x01, 0x07, 0x80, 0x96, 0x98, 0x00, 0x00]) as Date;
-      assert.instanceOf(value, Date);
-      assert.strictEqual(value.getHours(), 0);
-      assert.strictEqual(value.getMinutes(), 0);
-      assert.strictEqual(value.getSeconds(), 1);
+      const value = await parseVariant([0x08, 0x00, 0x00, 0x00, 0x29, 0x01, 0x07, 0x80, 0x96, 0x98, 0x00, 0x00]);
+      assert.instanceOf(value, Temporal.PlainTime);
+      assert.strictEqual((value as Temporal.PlainTime).toString(), '00:00:01');
     });
 
     it('parses a DateTime2 value', async function() {
       // 2000-01-01 00:00:00 at scale 7.
-      const value = await parseVariant([0x0B, 0x00, 0x00, 0x00, 0x2A, 0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x24, 0x0B]) as Date;
-      assert.instanceOf(value, Date);
-      assert.strictEqual(value.getFullYear(), 2000);
-      assert.strictEqual(value.getMonth(), 0);
-      assert.strictEqual(value.getDate(), 1);
+      const value = await parseVariant([0x0B, 0x00, 0x00, 0x00, 0x2A, 0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x24, 0x0B]);
+      assert.instanceOf(value, Temporal.PlainDateTime);
+      assert.strictEqual((value as Temporal.PlainDateTime).toString(), '2000-01-01T00:00:00');
     });
 
     it('parses a DateTimeOffset value', async function() {
       // 2000-01-01 00:00:00 UTC at scale 7, with an offset of 0 minutes.
-      const value = await parseVariant([0x0D, 0x00, 0x00, 0x00, 0x2B, 0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x24, 0x0B, 0x00, 0x00]) as Date;
-      assert.instanceOf(value, Date);
-      assert.strictEqual(value.getTime(), Date.UTC(2000, 0, 1));
+      const value = await parseVariant([0x0D, 0x00, 0x00, 0x00, 0x2B, 0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x24, 0x0B, 0x00, 0x00]);
+      assert.instanceOf(value, Temporal.ZonedDateTime);
+      assert.strictEqual((value as Temporal.ZonedDateTime).toInstant().toString(), '2000-01-01T00:00:00Z');
+      assert.strictEqual((value as Temporal.ZonedDateTime).offset, '+00:00');
     });
 
     it('parses a value delivered one byte at a time', async function() {

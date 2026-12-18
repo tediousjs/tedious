@@ -8,7 +8,7 @@ import { type InternalConnectionOptions } from '../../src/connection';
 import { Collation } from '../../src/collation';
 import { InputError } from '../../src/errors';
 
-const options = { tdsVersion: '7_4', useUTC: true } as InternalConnectionOptions;
+const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
 const collation = Collation.fromBuffer(Buffer.from([0x09, 0x04, 0xd0, 0x00, 0x34]));
 const utf8Collation = Collation.fromBuffer(Buffer.from([0x09, 0x04, 0x00, 0x26, 0x00]));
 const japaneseCollation = Collation.fromBuffer(Buffer.from([0x11, 0x04, 0x00, 0x02, 0x00]));

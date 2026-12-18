@@ -2,7 +2,7 @@ import { assert } from 'chai';
 import { getEventListeners } from 'events';
 import * as net from 'net';
 
-import { Connection, Request, RequestError, TYPES } from '../../src/tedious';
+import { Connection, ConnectionError, Request, RequestError, TYPES } from '../../src/tedious';
 import { abortError } from '../../src/execution-options';
 import IncomingMessageStream from '../../src/incoming-message-stream';
 import OutgoingMessageStream from '../../src/outgoing-message-stream';
@@ -261,6 +261,87 @@ describe('Executing a request with an abort signal', function() {
         }
       });
     }
+
+    describe('when the Temporal global is missing', function() {
+      let descriptor: PropertyDescriptor | undefined;
+
+      beforeEach(function() {
+        descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Temporal');
+      });
+
+      afterEach(function() {
+        if (descriptor) {
+          Object.defineProperty(globalThis, 'Temporal', descriptor);
+        } else {
+          Reflect.deleteProperty(globalThis, 'Temporal');
+        }
+      });
+
+      it('fails and discards the connection when decoding a non-null temporal row', async function() {
+        const connection = connect();
+        const connectionErrors: Error[] = [];
+        const requestErrors: Array<Error | null | undefined> = [];
+        let rows = 0;
+        let results = 0;
+        const { promise: ended, resolve, reject } = Promise.withResolvers<void>();
+
+        connection.on('error', (error) => connectionErrors.push(error));
+        connection.once('end', resolve);
+        serve(async ({ expectMessage, respond }) => {
+          await expectMessage(0x01);
+          assert.isTrue(Reflect.deleteProperty(globalThis, 'Temporal'));
+          assert.isUndefined(globalThis.Temporal);
+          respond(Buffer.concat([
+            Buffer.from([
+              0x81, 0x01, 0x00, // COLMETADATA: one column.
+              0x00, 0x00, 0x00, 0x00, // UserType.
+              0x00, 0x00, // Flags.
+              0x28, // DATE.
+              0x01, 0x64, 0x00, // Column name: d.
+              0xd1, 0x03, 0x00, 0x00, 0x00 // ROW: 0001-01-01.
+            ]),
+            buildDoneToken(0x0000)
+          ]));
+        }, reject);
+
+        try {
+          connection.connect((error) => {
+            if (error) {
+              reject(error);
+              return;
+            }
+            const request = new Request("SELECT CAST('00010101' AS date) AS d", (error) => {
+              requestErrors.push(error);
+            });
+            request.on('row', () => rows++);
+            request.on('done', () => results++);
+            connection.execSqlBatch(request);
+          });
+
+          await ended;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+
+          assert.lengthOf(requestErrors, 1);
+          assert.instanceOf(requestErrors[0], TypeError);
+          assert.match(requestErrors[0]!.message, /Temporal is required/);
+          assert.lengthOf(connectionErrors, 1);
+          assert.instanceOf(connectionErrors[0], ConnectionError);
+          assert.strictEqual((connectionErrors[0] as ConnectionError).code, 'ESOCKET');
+          assert.strictEqual(connectionErrors[0].cause, requestErrors[0]);
+          assert.match(connectionErrors[0].message, /Temporal is required/);
+          assert.strictEqual(rows, 0);
+          assert.strictEqual(results, 0);
+          assert.isTrue(connection.closed);
+
+          let reuseError: Error | null | undefined;
+          connection.execSqlBatch(new Request('SELECT 1', (error) => { reuseError = error; }));
+          assert.instanceOf(reuseError, RequestError);
+          assert.strictEqual((reuseError as RequestError).code, 'EINVALIDSTATE');
+        } finally {
+          connection.close();
+        }
+      });
+    });
 
     it('fails with the abort error, not with a timeout error, when the request times out after the signal was aborted', function(done) {
       const requestTimeout = 200;

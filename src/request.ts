@@ -189,7 +189,9 @@ class Request extends EventEmitter {
        *
        * * `metadata`
        *
-       *    The same data that is exposed in the `columnMetadata` event.
+       *    The same data that is exposed in the `columnMetadata` event, plus
+       *    per-value `variantMetadata` for non-null temporal sql_variant
+       *    results.
        *
        * * `value`
        *
@@ -289,7 +291,9 @@ class Request extends EventEmitter {
        *   The parameter's output value.
        *
        * @param metadata
-       *   The same data that is exposed in the `columnMetadata` event.
+       *   The same data that is exposed in the `columnMetadata` event, plus
+       *   per-value `variantMetadata` for non-null temporal sql_variant
+       *   results.
        */
       (parameterName: string, value: unknown, metadata: Metadata) => void
   ): this
@@ -493,9 +497,9 @@ class Request extends EventEmitter {
    * @param options
    *   Additional type options. For example, set `scale` to control the
    *   fractional-second precision of a DateTime2 parameter:
-   *   `request.addParameter('createdAt', TYPES.DateTime2, date, { scale: 3 })`
-   *   sends the value with three fractional-second digits. For DateTime2
-   *   parameters, the default is 7 for non-null values and 0 for `null` values.
+   *   `request.addParameter('createdAt', TYPES.DateTime2, value, { scale: 3 })`
+   *   declares the parameter as `datetime2(3)`. The default scale is 7, and a
+   *   value with more fractional-second digits than its scale is rejected.
    *
    *   For `TYPES.Vector`, the value must be a `Float32Array` or
    *   `Float16Array`, which determines the base type. `length` is the number

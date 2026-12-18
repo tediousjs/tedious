@@ -4,7 +4,7 @@ import StreamParser, { type ParserOptions } from '../../../src/token/stream-pars
 import { ColMetadataToken } from '../../../src/token/token';
 import { assert } from 'chai';
 
-const options = { tdsVersion: '7_2', useUTC: false } as ParserOptions;
+const options = { tdsVersion: '7_2' } as ParserOptions;
 
 describe('Colmetadata Token Parser', function() {
   describe('parsing the column metadata for a result with many columns', function() {

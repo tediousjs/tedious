@@ -2,19 +2,23 @@ import Parser, { type ParserOptions } from './token/stream-parser';
 import { type Metadata, readCollation } from './metadata-parser';
 import { type Collation } from './collation';
 import { type DataType, TYPE } from './data-type';
+import { dateFromDays, dateTimeOffsetFromUTC, isTemporalType, legacyDateTimeFromUnits, timeFromUnits, timeLength, validateTemporalScale, type TemporalType, type LegacyTemporalType } from './data-types/temporal';
 import { decodeVector } from './data-types/vector';
 
 import iconv from 'iconv-lite';
 import { bufferToLowerCaseGuid, bufferToUpperCaseGuid } from './guid-parser';
-import { NotEnoughDataError, Result, readBigInt64LE, readBigUInt64LE, readDoubleLE, readFloatLE, readInt16LE, readInt32LE, readUInt16LE, readUInt32LE, readUInt8, readUInt24LE, readUInt40LE, readUNumeric64LE, readUNumeric96LE, readUNumeric128LE } from './token/helpers';
+import { NotEnoughDataError, Result, readBigInt64LE, readBigUInt64LE, readDoubleLE, readFloatLE, readInt16LE, readInt32LE, readUInt16LE, readUInt32LE, readUInt8, readUNumeric64LE, readUNumeric96LE, readUNumeric128LE } from './token/helpers';
 
 const NULL = (1 << 16) - 1;
 const MAX = (1 << 16) - 1;
-const THREE_AND_A_THIRD = 3 + (1 / 3);
 const MONEY_DIVISOR = 10000;
 const PLP_NULL = 0xFFFFFFFFFFFFFFFFn;
 const UNKNOWN_PLP_LEN = 0xFFFFFFFFFFFFFFFEn;
 const DEFAULT_ENCODING = 'utf8';
+
+interface ValueResult extends Result<unknown> {
+  variantMetadata?: Metadata['variantMetadata'];
+}
 
 function readTinyInt(buf: Buffer, offset: number): Result<number> {
   return readUInt8(buf, offset);
@@ -67,7 +71,21 @@ function readBit(buf: Buffer, offset: number): Result<boolean> {
   return new Result(!!value, offset);
 }
 
-function readValue(buf: Buffer, offset: number, metadata: Metadata, options: ParserOptions): Result<unknown> {
+function validateValueMetadata(metadata: Metadata, options: ParserOptions): void {
+
+  const type = metadata.type;
+  if (metadata.cryptoMetadata && (isTemporalType(type.name) || isTemporalType(metadata.cryptoMetadata.baseTypeInfo?.type.name ?? ''))) {
+    throw new TypeError('Encrypted temporal results are not supported.');
+  }
+  if (type.name === 'Time' || type.name === 'DateTime2' || type.name === 'DateTimeOffset') {
+    validateTemporalScale(metadata.scale);
+  } else if (type.name === 'DateTimeN' && metadata.dataLength !== 4 && metadata.dataLength !== 8) {
+    throw new RangeError('Invalid DateTimeN metadata length.');
+  }
+}
+
+function readValue(buf: Buffer, offset: number, metadata: Metadata, options: ParserOptions): ValueResult {
+  validateValueMetadata(metadata, options);
   const type = metadata.type;
 
   switch (type.name) {
@@ -282,74 +300,53 @@ function readValue(buf: Buffer, offset: number, metadata: Metadata, options: Par
     }
 
     case 'SmallDateTime': {
-      return readSmallDateTime(buf, offset, options.useUTC);
+      return readLegacyTemporal(buf, offset, 'SmallDateTime');
     }
 
+
     case 'DateTime': {
-      return readDateTime(buf, offset, options.useUTC);
+      return readLegacyTemporal(buf, offset, 'DateTime');
     }
+
 
     case 'DateTimeN': {
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
-
-      switch (dataLength) {
-        case 0:
-          return new Result(null, offset);
-
-        case 4:
-          return readSmallDateTime(buf, offset, options.useUTC);
-        case 8:
-          return readDateTime(buf, offset, options.useUTC);
-
-        default:
-          throw new Error('Unsupported dataLength ' + dataLength + ' for DateTimeN');
+      if (dataLength === 0) return new Result(null, offset);
+      if (dataLength !== metadata.dataLength) {
+        throw new RangeError('DateTimeN value length does not match its metadata.');
       }
+      return readLegacyTemporal(buf, offset, dataLength === 4 ? 'SmallDateTime' : 'DateTime');
     }
+
 
     case 'Time': {
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
-
-      if (dataLength === 0) {
-        return new Result(null, offset);
-      }
-
-      return readTime(buf, offset, dataLength, metadata.scale!, options.useUTC);
+      return readTemporal(buf, offset, dataLength, 'Time', metadata.scale);
     }
+
 
     case 'Date': {
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
-
-      if (dataLength === 0) {
-        return new Result(null, offset);
-      }
-
-      return readDate(buf, offset, options.useUTC);
+      return readTemporal(buf, offset, dataLength, 'Date');
     }
+
 
     case 'DateTime2': {
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
-
-      if (dataLength === 0) {
-        return new Result(null, offset);
-      }
-
-      return readDateTime2(buf, offset, dataLength, metadata.scale!, options.useUTC);
+      return readTemporal(buf, offset, dataLength, 'DateTime2', metadata.scale);
     }
+
 
     case 'DateTimeOffset': {
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
-
-      if (dataLength === 0) {
-        return new Result(null, offset);
-      }
-
-      return readDateTimeOffset(buf, offset, dataLength, metadata.scale!);
+      return readTemporal(buf, offset, dataLength, 'DateTimeOffset', metadata.scale);
     }
+
 
     case 'NumericN':
     case 'DecimalN': {
@@ -475,7 +472,7 @@ interface VariantProperties {
   collation?: Collation;
 }
 
-function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLength: number): Result<unknown> {
+function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLength: number): ValueResult {
   // Every value starts with its base type and property byte count.
   if (dataLength < 2) {
     throw new Error(`Invalid sql_variant value: data length of ${dataLength} bytes is too short.`);
@@ -503,9 +500,13 @@ function readVariant(buf: Buffer, offset: number, options: ParserOptions, dataLe
   let props;
   ({ value: props, offset } = readVariantProperties(buf, offset, type, propBytes));
 
-  const result = readVariantValue(buf, offset, end - offset, type, props, options);
+  const result: ValueResult = readVariantValue(buf, offset, end - offset, type, props, options);
   if (result.offset !== end) {
     throw new Error(`Invalid sql_variant value: the ${type.name} value does not match its data length of ${dataLength} bytes.`);
+  }
+
+  if (isTemporalType(type.name)) {
+    result.variantMetadata = { type, scale: props.scale };
   }
 
   return result;
@@ -602,11 +603,6 @@ function readVariantValue(buf: Buffer, offset: number, dataLength: number, type:
     case 'BigInt':
       return readBigInt(buf, offset);
 
-    case 'SmallDateTime':
-      return readSmallDateTime(buf, offset, options.useUTC);
-
-    case 'DateTime':
-      return readDateTime(buf, offset, options.useUTC);
 
     case 'Real':
       return readReal(buf, offset);
@@ -620,17 +616,18 @@ function readVariantValue(buf: Buffer, offset: number, dataLength: number, type:
     case 'Money':
       return readMoney(buf, offset);
 
+    case 'SmallDateTime':
+    case 'DateTime':
+      return readLegacyTemporal(buf, offset, type.name);
+
     case 'Date':
-      return readDate(buf, offset, options.useUTC);
-
     case 'Time':
-      return readTime(buf, offset, dataLength, props.scale!, options.useUTC);
-
     case 'DateTime2':
-      return readDateTime2(buf, offset, dataLength, props.scale!, options.useUTC);
-
     case 'DateTimeOffset':
-      return readDateTimeOffset(buf, offset, dataLength, props.scale!);
+      if (dataLength === 0) {
+        throw new Error(`Invalid sql_variant value: the ${type.name} value is empty.`);
+      }
+      return readTemporal(buf, offset, dataLength, type.name, props.scale);
 
     case 'VarBinary':
     case 'Binary':
@@ -765,163 +762,46 @@ class PLPReader {
   }
 }
 
-// Epoch offsets for building UTC `Date` values via plain arithmetic, which
-// avoids the (comparatively slow) `Date.UTC` calendar calculations.
-//
-// Note that the day constants in the UTC and local time branches below differ
-// by one, even though both branches describe the same date: `days` arrives as
-// the wire-format day count since 0001-01-01 (e.g. 2000-01-01 is 730119). The
-// local time branches pass `days - 730118` as the *1-based* day-of-month
-// argument of `new Date(2000, 0, ...)`, while the UTC branches multiply
-// `days - 730119` as a *0-based* day offset from `UTC_EPOCH_2000`.
-const UTC_EPOCH_1900 = Date.UTC(1900, 0, 1);
-const UTC_EPOCH_2000 = Date.UTC(2000, 0, 1);
-const MILLISECONDS_PER_DAY = 86400000;
-
-function readSmallDateTime(buf: Buffer, offset: number, useUTC: boolean): Result<Date> {
-  let days;
-  ({ offset, value: days } = readUInt16LE(buf, offset));
-
-  let minutes;
-  ({ offset, value: minutes } = readUInt16LE(buf, offset));
-
-  let value;
-  if (useUTC) {
-    value = new Date(UTC_EPOCH_1900 + days * MILLISECONDS_PER_DAY + minutes * 60000);
-  } else {
-    value = new Date(1900, 0, 1 + days, 0, minutes);
+function readLegacyTemporal(buf: Buffer, offset: number, name: LegacyTemporalType): Result<unknown> {
+  const dataLength = name === 'DateTime' ? 8 : 4;
+  if (buf.length < offset + dataLength) {
+    throw new NotEnoughDataError(offset + dataLength);
   }
-
-  return new Result(value, offset);
+  const days = name === 'DateTime' ? buf.readInt32LE(offset) : buf.readUInt16LE(offset);
+  const units = name === 'DateTime' ? buf.readUInt32LE(offset + 4) : buf.readUInt16LE(offset + 2);
+  return new Result(legacyDateTimeFromUnits(name, days, units), offset + dataLength);
 }
 
-function readDateTime(buf: Buffer, offset: number, useUTC: boolean): Result<Date> {
-  let days;
-  ({ offset, value: days } = readInt32LE(buf, offset));
-
-  let threeHundredthsOfSecond;
-  ({ offset, value: threeHundredthsOfSecond } = readInt32LE(buf, offset));
-
-  const milliseconds = Math.round(threeHundredthsOfSecond * THREE_AND_A_THIRD);
-
-  let value;
-  if (useUTC) {
-    value = new Date(UTC_EPOCH_1900 + days * MILLISECONDS_PER_DAY + milliseconds);
-  } else {
-    value = new Date(1900, 0, 1 + days, 0, 0, 0, milliseconds);
+function readTemporal(buf: Buffer, offset: number, dataLength: number, name: TemporalType, scale?: number): Result<unknown> {
+  const resolvedScale = name === 'Date' ? 0 : validateTemporalScale(scale);
+  const timeBytes = name === 'Date' ? 0 : timeLength(resolvedScale);
+  const expectedLength = timeBytes + (name === 'Time' ? 0 : 3) + (name === 'DateTimeOffset' ? 2 : 0);
+  if (dataLength !== 0 && dataLength !== expectedLength) {
+    throw new RangeError(`Invalid ${name} data length ${dataLength}.`);
+  }
+  if (dataLength === 0) {
+    return new Result(null, offset);
+  }
+  if (buf.length < offset + dataLength) {
+    throw new NotEnoughDataError(offset + dataLength);
   }
 
-  return new Result(value, offset);
-}
-
-interface DateWithNanosecondsDelta extends Date {
-  nanosecondsDelta: number;
-}
-
-// Reads a `time` value, returned in units of 100 nanoseconds since midnight.
-function readTimeValue(buf: Buffer, offset: number, dataLength: number, scale: number): Result<number> {
-  let value;
-
-  switch (dataLength) {
-    case 3: {
-      ({ value, offset } = readUInt24LE(buf, offset));
-      break;
-    }
-
-    case 4: {
-      ({ value, offset } = readUInt32LE(buf, offset));
-      break;
-    }
-
-    case 5: {
-      ({ value, offset } = readUInt40LE(buf, offset));
-      break;
-    }
-
-    default: {
-      throw new Error('unreachable');
-    }
+  if (name === 'Date') {
+    return new Result(dateFromDays(buf.readUIntLE(offset, 3)), offset + dataLength);
   }
 
-  if (scale < 7) {
-    for (let i = scale; i < 7; i++) {
-      value *= 10;
-    }
+  const time = timeFromUnits(buf.readUIntLE(offset, timeBytes), resolvedScale);
+  if (name === 'Time') {
+    return new Result(time, offset + dataLength);
   }
-
-  return new Result(value, offset);
-}
-
-function readTime(buf: Buffer, offset: number, dataLength: number, scale: number, useUTC: boolean): Result<DateWithNanosecondsDelta> {
-  let value;
-  ({ offset, value } = readTimeValue(buf, offset, dataLength, scale));
-
-  let date;
-  if (useUTC) {
-    date = new Date(value / 10000) as DateWithNanosecondsDelta;
-  } else {
-    date = new Date(1970, 0, 1, 0, 0, 0, value / 10000) as DateWithNanosecondsDelta;
-  }
-  Object.defineProperty(date, 'nanosecondsDelta', {
-    enumerable: false,
-    value: (value % 10000) / 1e7
-  });
-
-  return new Result(date, offset);
-}
-
-function readDate(buf: Buffer, offset: number, useUTC: boolean): Result<Date> {
-  let days;
-  ({ offset, value: days } = readUInt24LE(buf, offset));
-
-  if (useUTC) {
-    return new Result(new Date(UTC_EPOCH_2000 + (days - 730119) * MILLISECONDS_PER_DAY), offset);
-  } else {
-    return new Result(new Date(2000, 0, days - 730118), offset);
-  }
-}
-
-function readDateTime2(buf: Buffer, offset: number, dataLength: number, scale: number, useUTC: boolean): Result<DateWithNanosecondsDelta> {
-  let time;
-  ({ offset, value: time } = readTimeValue(buf, offset, dataLength - 3, scale));
-
-  let days;
-  ({ offset, value: days } = readUInt24LE(buf, offset));
-
-  let date;
-  if (useUTC) {
-    date = new Date(UTC_EPOCH_2000 + (days - 730119) * MILLISECONDS_PER_DAY + Math.trunc(time / 10000)) as DateWithNanosecondsDelta;
-  } else {
-    date = new Date(2000, 0, days - 730118, 0, 0, 0, time / 10000) as DateWithNanosecondsDelta;
-  }
-  Object.defineProperty(date, 'nanosecondsDelta', {
-    enumerable: false,
-    value: (time % 10000) / 1e7
-  });
-
-  return new Result(date, offset);
-}
-
-function readDateTimeOffset(buf: Buffer, offset: number, dataLength: number, scale: number): Result<DateWithNanosecondsDelta> {
-  let time;
-  ({ offset, value: time } = readTimeValue(buf, offset, dataLength - 5, scale));
-
-  let days;
-  ({ offset, value: days } = readUInt24LE(buf, offset));
-
-  // time offset?
-  ({ offset } = readUInt16LE(buf, offset));
-
-  const date = new Date(UTC_EPOCH_2000 + (days - 730119) * MILLISECONDS_PER_DAY + Math.trunc(time / 10000)) as DateWithNanosecondsDelta;
-  Object.defineProperty(date, 'nanosecondsDelta', {
-    enumerable: false,
-    value: (time % 10000) / 1e7
-  });
-  return new Result(date, offset);
+  const dateTime = dateFromDays(buf.readUIntLE(offset + timeBytes, 3)).toPlainDateTime(time);
+  const value = name === 'DateTimeOffset' ?
+    dateTimeOffsetFromUTC(dateTime, buf.readInt16LE(offset + timeBytes + 3), resolvedScale) : dateTime;
+  return new Result(value, offset + dataLength);
 }
 
 module.exports.readValue = readValue;
 module.exports.isPLPStream = isPLPStream;
 module.exports.PLPReader = PLPReader;
 
-export { readValue, isPLPStream, PLPReader };
+export { readValue, validateValueMetadata, isPLPStream, PLPReader };

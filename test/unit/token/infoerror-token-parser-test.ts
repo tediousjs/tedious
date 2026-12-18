@@ -3,7 +3,7 @@ import { InfoMessageToken } from '../../../src/token/token';
 import WritableTrackingBuffer from '../../../src/tracking-buffer/writable-tracking-buffer';
 import { assert } from 'chai';
 
-const options = { tdsVersion: '7_2', useUTC: false } as ParserOptions;
+const options = { tdsVersion: '7_2' } as ParserOptions;
 
 describe('Infoerror token parser', function() {
   it('should have correct info', async function() {

@@ -5,7 +5,7 @@ import WritableTrackingBuffer from '../../src/tracking-buffer/writable-tracking-
 import { type InternalConnectionOptions } from '../../src/connection';
 import { Collation } from '../../src/collation';
 
-const options = { tdsVersion: '7_4', useUTC: true } as InternalConnectionOptions;
+const options = { tdsVersion: '7_4' } as InternalConnectionOptions;
 
 describe('Parameter serialization contract', function() {
   describe('resolveParameter', function() {
@@ -20,10 +20,10 @@ describe('Parameter serialization contract', function() {
     });
 
     it('keeps an explicitly specified zero', function() {
-      const resolved = resolveParameter({ type: TYPES.DateTime2, name: 'p', value: new Date(0), scale: 0, output: false }, undefined, options);
+      const resolved = resolveParameter({ type: TYPES.DateTime2, name: 'p', value: Temporal.PlainDateTime.from('1970-01-01T00:00'), scale: 0, output: false }, undefined, options);
       assert.strictEqual(resolved.data.scale, 0);
 
-      const unresolved = resolveParameter({ type: TYPES.DateTime2, name: 'p', value: new Date(0), output: false }, undefined, options);
+      const unresolved = resolveParameter({ type: TYPES.DateTime2, name: 'p', value: Temporal.PlainDateTime.from('1970-01-01T00:00'), output: false }, undefined, options);
       assert.strictEqual(unresolved.data.scale, 7);
     });
 

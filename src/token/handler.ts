@@ -82,6 +82,25 @@ export const azureActiveDirectoryPasswordDeprecationWarning = {
   }
 };
 
+/**
+ * @private
+ */
+export const useUTCDeprecationWarning = {
+  emitted: false,
+
+  emit() {
+    if (this.emitted) {
+      return;
+    }
+    this.emitted = true;
+
+    process.emitWarning(
+      'The `useUTC` connection option is deprecated and has no effect, because date and time values are represented as Temporal objects. It will be removed in a future version of `tedious`.',
+      { type: 'DeprecationWarning', code: 'TEDIOUS_DEP_USE_UTC' }
+    );
+  }
+};
+
 export class TokenHandler {
   onInfoMessage(token: InfoMessageToken) {
     throw new UnexpectedTokenError(this, token);
