@@ -393,42 +393,42 @@ export const TYPE = {
  *   <tr>
  *     <td><code>smalldatetime</code></td>
  *     <td><code>{@link TYPES.SmallDateTime}</code></td>
- *     <td><code>Date</code></td>
+ *     <td><code>Date</code> or <code>Temporal.PlainDateTime</code></td>
  *     <td>✓</td>
  *     <td>✓</td>
  *   </tr>
  *   <tr>
  *     <td><code>datetime</code></td>
  *     <td><code>{@link TYPES.DateTime}</code></td>
- *     <td><code>Date</code></td>
+ *     <td><code>Date</code> or <code>Temporal.PlainDateTime</code></td>
  *     <td>✓</td>
  *     <td>✓</td>
  *   </tr>
  *   <tr>
  *     <td><code>datetime2</code></td>
  *     <td><code>{@link TYPES.DateTime2}</code></td>
- *     <td><code>Date</code></td>
+ *     <td><code>Date</code> or <code>Temporal.PlainDateTime</code></td>
  *     <td>✓</td>
  *     <td>✓</td>
  *   </tr>
  *   <tr>
  *     <td><code>datetimeoffset</code></td>
  *     <td><code>{@link TYPES.DateTimeOffset}</code></td>
- *     <td><code>Date</code></td>
+ *     <td><code>Date</code> or <code>Temporal.ZonedDateTime</code></td>
  *     <td>✓</td>
  *     <td>✓</td>
  *   </tr>
  *   <tr>
  *     <td><code>time</code></td>
  *     <td><code>{@link TYPES.Time}</code></td>
- *     <td><code>Date</code></td>
+ *     <td><code>Date</code> or <code>Temporal.PlainTime</code></td>
  *     <td>✓</td>
  *     <td>✓</td>
  *   </tr>
  *   <tr>
  *     <td><code>date</code></td>
  *     <td><code>{@link TYPES.Date}</code></td>
- *     <td><code>Date</code></td>
+ *     <td><code>Date</code> or <code>Temporal.PlainDate</code></td>
  *     <td>✓</td>
  *     <td>✓</td>
  *   </tr>
@@ -589,6 +589,15 @@ export const TYPE = {
  *     <h4>Numerical, Decimal</h4>
  *     <p>
  *       For input parameters, default precision is 18 and default scale is 0. Maximum supported precision is 19.
+ *     </p>
+ *   </li>
+ *   <li>
+ *     <h4>Date and time types</h4>
+ *     <p>
+ *       Values are <code>Date</code> objects by default. When the {@link ConnectionOptions.useTemporal} connection
+ *       option is enabled, results are returned as, and parameters must be, the listed <code>Temporal</code> type
+ *       instead; <code>Date</code> parameter values are rejected. <code>datetimeoffset</code> values use a
+ *       fixed-offset <code>Temporal.ZonedDateTime</code>.
  *     </p>
  *   </li>
  *   <li>
