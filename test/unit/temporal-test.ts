@@ -914,6 +914,42 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
       assert.deepEqual(table.columns.map((column) => column.scale), fixtures.map(([, scale]) => scale), 'the caller columns are not modified');
     });
 
+    it('writes temporal TVP values from an async iterable with the same encoding', async function() {
+      let consumed = 0;
+      const table = {
+        name: 'AsyncTable',
+        columns: columns(),
+        rows: {
+          async *[Symbol.asyncIterator]() {
+            consumed++;
+            yield values;
+            consumed++;
+            yield nulls;
+          }
+        }
+      };
+      const { data } = await writeTvp(table);
+      const expectedRows = Buffer.concat([Buffer.from([0x01]), cells(values), Buffer.from([0x01]), cells(nulls), Buffer.from([0x00])]);
+
+      assert.strictEqual(consumed, 2);
+      assert.deepEqual(data.subarray(data.length - expectedRows.length), expectedRows);
+    });
+
+    it('resolves mixed temporal and non-temporal TVP columns without modifying the caller', async function() {
+      const time = Temporal.PlainTime.from('12:34:56.1234567');
+      const temporalColumn: { name: string, type: DataType, scale?: number } = { name: 't', type: TYPES.Time };
+      const integerColumn: { name: string, type: DataType, scale?: number } = { name: 'id', type: TYPES.Int };
+      const table = { name: 'MixedTable', columns: [temporalColumn, integerColumn], rows: [[time, 7]] };
+      const { resolved } = await writeTvp(table);
+      const resolvedColumns = (resolved.data.value as typeof table).columns;
+
+      assert.notStrictEqual(resolvedColumns[0], temporalColumn);
+      assert.strictEqual(resolvedColumns[0].scale, 7);
+      assert.strictEqual(resolvedColumns[1], integerColumn);
+      assert.isFalse('scale' in temporalColumn);
+      assert.isFalse('scale' in integerColumn);
+    });
+
     it('rejects invalid TVP column scales before reading rows, and invalid cells with the column and row', async function() {
       let pulled = false;
       const rows = { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } };
@@ -950,6 +986,29 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
         Buffer.from([0xD1]), cells(nulls),
         bulk.createDoneToken()
       ]));
+    });
+
+    it('serializes Temporal values from bulk-load object rows using objName', async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      try {
+        const bulk = connection.newBulkLoad('#t', () => {});
+        const value = Temporal.PlainDateTime.from('2024-02-29T12:34:56.123');
+        bulk.addColumn('created_at', TYPES.DateTime2, { scale: 3, objName: 'createdAt', nullable: true });
+
+        const chunks: Buffer[] = [];
+        for await (const chunk of new BulkLoadPayload(bulk, [{ createdAt: value }])) {
+          chunks.push(chunk);
+        }
+
+        assert.deepEqual(Buffer.concat(chunks), Buffer.concat([
+          bulk.getColMetaData(),
+          Buffer.from([0xD1]),
+          encode(TYPES.DateTime2, value, 3),
+          bulk.createDoneToken()
+        ]));
+      } finally {
+        connection.close();
+      }
     });
 
     it('rejects invalid bulk load column scales when added, and invalid cells with the column and row', async function() {

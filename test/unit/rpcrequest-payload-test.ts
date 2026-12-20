@@ -315,6 +315,28 @@ describe('TVP prepared parameter compatibility', function() {
     }
   });
 
+  it('prepares non-temporal TVP declarations without resolving ignored rows when useTemporal is enabled', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.stub(connection, 'makeRequest');
+    try {
+      const value = { name: 'IntTable', schema: 'dbo', columns: [{ name: 'id', type: TYPES.Int }], rows: 42 };
+      const callback = sinon.spy();
+      const request = new Request('SELECT * FROM @items', callback);
+      request.addParameter('items', TYPES.TVP, value);
+
+      connection.prepare(request);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.isFalse(callback.called);
+      assert.isTrue(send.calledOnce);
+      const payload = send.firstCall.args[2] as RpcRequestPayload;
+      assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@items dbo.IntTable readonly');
+      assert.strictEqual(request.parameters[0].value, value);
+    } finally {
+      connection.close();
+    }
+  });
+
   it('executes a non-temporal TVP with the supplied rows rather than the prepare value', async function() {
     const connection = new Connection({ server: 'unused', options: {} });
     const send = sinon.stub(connection, 'makeRequest');
