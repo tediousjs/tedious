@@ -2383,7 +2383,6 @@ class Connection extends EventEmitter {
           // Until the server confirms the negotiated packet size, TDS packets are at
           // most 4096 bytes, so the cap matches that. `MessageIO#packetSize` raises it
           // once the server's packet size `ENVCHANGE` arrives.
-          encryptsocket.setMaxSendFragment(Math.min(this.config.options.packetSize, MAX_PACKET_SIZE_BEFORE_NEGOTIATION));
           resolve(encryptsocket);
         };
 

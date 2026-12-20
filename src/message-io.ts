@@ -49,6 +49,10 @@ class MessageIO extends EventEmitter {
 
     this.socket.pipe(this.incomingMessageStream);
     this.outgoingMessageStream.pipe(this.socket);
+
+    if (this.socket instanceof tls.TLSSocket) {
+      this.socket.setMaxSendFragment(Math.min(packetSize, MessageIO.MAX_TLS_SEND_FRAGMENT_SIZE));
+    }
   }
 
   packetSize(...args: [number]) {
