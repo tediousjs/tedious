@@ -491,6 +491,61 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
     }
   });
 
+  describe('table-valued parameter and bulk load columns', function() {
+    const dateTime = Temporal.PlainDateTime.from('2024-02-29T12:34:56.1234567');
+    const columns: [string, string, DataType, number | undefined, unknown][] = [
+      ['d', 'date', TYPES.Date, undefined, dateTime.toPlainDate()],
+      ['t', 'time(7)', TYPES.Time, undefined, dateTime.toPlainTime()],
+      ['dt2', 'datetime2(3)', TYPES.DateTime2, 3, Temporal.PlainDateTime.from('0001-01-01T23:59:59.999')],
+      ['dto', 'datetimeoffset(7)', TYPES.DateTimeOffset, undefined, dateTime.toZonedDateTime('-05:45')],
+      ['dt', 'datetime', TYPES.DateTime, undefined, Temporal.PlainDateTime.from('2024-02-29T12:34:56.5')],
+      ['sdt', 'smalldatetime', TYPES.SmallDateTime, undefined, Temporal.PlainDateTime.from('2079-06-06T23:59:00')]
+    ];
+    const values = columns.map(([, , , , value]) => value);
+    const nulls = columns.map(() => null);
+
+    function assertRows(result: QueryResult) {
+      assert.lengthOf(result.rows, 2);
+      assert.deepEqual(result.rows[0].map(String), values.map(String));
+      assert.deepEqual(result.rows[1], nulls);
+      assert.deepEqual(result.scales[0], [undefined, 7, 3, 7, undefined, undefined]);
+    }
+
+    it('reads every temporal column of a table-valued parameter with its value and scale', async function() {
+      const typeName = `TemporalTvp_${process.pid}_${Date.now()}`;
+      await run(`CREATE TYPE ${typeName} AS TABLE (${columns.map(([name, sqlType]) => `${name} ${sqlType}`).join(', ')})`);
+      try {
+        const table = {
+          name: typeName,
+          columns: columns.map(([name, , type, scale]) => ({ name, type, scale })),
+          rows: [values, nulls]
+        };
+        assertRows(await run('SELECT * FROM @tvp', (request) => request.addParameter('tvp', TYPES.TVP, table)));
+      } finally {
+        await run(`DROP TYPE ${typeName}`);
+      }
+    });
+
+    it('bulk loads every temporal column with its value and scale', async function() {
+      const bulk = connection.newBulkLoad('#temporal_bulk', () => {});
+      for (const [name, , type, scale] of columns) {
+        bulk.addColumn(name, type, scale === undefined ? { nullable: true } : { scale, nullable: true });
+      }
+      await new Promise<void>((resolve, reject) => {
+        connection.execSqlBatch(new Request(bulk.getTableCreationSql(), (error) => (error ? reject(error) : resolve())));
+      });
+      const rowCount = await new Promise<number | undefined>((resolve, reject) => {
+        const load = connection.newBulkLoad('#temporal_bulk', (error, count) => (error ? reject(error) : resolve(count)));
+        for (const [name, , type, scale] of columns) {
+          load.addColumn(name, type, scale === undefined ? { nullable: true } : { scale, nullable: true });
+        }
+        connection.execBulkLoad(load, [values, nulls]);
+      });
+      assert.strictEqual(rowCount, 2);
+      assertRows(await run('SELECT * FROM #temporal_bulk ORDER BY d DESC'));
+    });
+  });
+
   describe('datetime and smalldatetime conversion', function() {
     it('distinguishes staged native conversion from direct datetime2 minute rounding and maximum saturation', async function() {
       const result = await run(`DECLARE @fine datetime2(7)=DATETIME2FROMPARTS(2024,1,1,12,0,29,9983334,7);

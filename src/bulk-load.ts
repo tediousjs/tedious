@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events';
 import WritableTrackingBuffer from './tracking-buffer/writable-tracking-buffer';
 import Connection, { type InternalConnectionOptions } from './connection';
-import { isTemporalType } from './data-types/temporal';
+import { isTemporalType, resolveTemporal } from './data-types/temporal';
 
 import { TYPE as TOKEN_TYPE } from './token/token';
 
@@ -316,16 +316,14 @@ class BulkLoad extends EventEmitter {
    * @param nullable Indicates whether the column accepts NULL values.
    * @param objName If the name of the column is different from the name of the property found on `rowObj` arguments passed to {@link addRow} or {@link Connection.execBulkLoad}, then you can use this option to specify the property name.
    * @param precision For Numeric, Decimal.
-   * @param scale For Numeric and Decimal, the number of digits after the decimal point (defaults to 0). For Time, DateTime2, and DateTimeOffset, the fractional-second precision (the `n` in `datetime2(n)`); defaults to 0 for bulk-load columns, so set it explicitly (for example, to 7) to preserve fractional seconds.
+   * @param scale For Numeric and Decimal, the number of digits after the decimal point (defaults to 0). For Time, DateTime2, and DateTimeOffset, the fractional-second precision (the `n` in `datetime2(n)`); defaults to 0 for bulk-load columns, so set it explicitly (for example, to 7) to preserve fractional seconds. When `useTemporal` is enabled, it defaults to 7, as for parameters.
   */
   addColumn(name: string, type: DataType, { output = false, length, precision, scale, baseType, objName = name, nullable = true }: ColumnOptions) {
     if (this.executionStarted) {
       throw new Error('Columns cannot be added to bulk insert after execution has started.');
     }
 
-    if (this.options.useTemporal && isTemporalType(type.name)) {
-      throw new TypeError('Temporal bulk-load columns are not supported.');
-    }
+    const temporal = this.options.useTemporal && isTemporalType(type.name);
 
     const column: Column = {
       type: type,
@@ -334,7 +332,8 @@ class BulkLoad extends EventEmitter {
       output: output,
       length: length,
       precision: precision,
-      scale: scale,
+      // Temporal columns get the same scale as Temporal parameters.
+      scale: temporal ? resolveTemporal(type.name, null, scale).scale : scale,
       objName: objName,
       nullable: nullable,
       collation: this.collation

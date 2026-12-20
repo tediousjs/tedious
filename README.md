@@ -151,14 +151,13 @@ Compared with the default behaviour, enabling `useTemporal` also means:
 * JavaScript `Date` objects are not accepted for date and time parameters, and
   results do not have a `nanosecondsDelta` property.
 * The default scale for `time`, `datetime2`, and `datetimeoffset` is 7, even
-  for `NULL` parameters.
+  for `NULL` parameters. This also applies to table-valued parameter and bulk
+  load columns.
 * The `useUTC` option has no effect. `datetimeoffset` values carry their own
   offset, and the other types have no time zone. Setting it emits a
   `TEDIOUS_DEP_USE_UTC` deprecation warning.
 * All date and time parameters, including `datetime` and `smalldatetime`,
   require TDS 7.3.A or later.
-* Always Encrypted is not supported for Temporal values. Table-valued
-  parameters and bulk load do not support date and time columns yet.
 
 Temporal is planned to become the default in the next major version, at which
 point the `useTemporal` and `useUTC` options will be removed.

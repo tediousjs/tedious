@@ -2,6 +2,7 @@ import BulkLoad from './bulk-load';
 import WritableTrackingBuffer from './tracking-buffer/writable-tracking-buffer';
 import { TYPE as TOKEN_TYPE } from './token/token';
 import { InputError } from './errors';
+import { isTemporalType } from './data-types/temporal';
 
 export type Row = unknown[] | { [colName: string]: unknown };
 
@@ -112,6 +113,9 @@ export class BulkLoadPayload implements AsyncIterable<Buffer> {
     // Per column, not per cell: a text type's value is written behind a
     // text pointer and timestamp, or as a null pointer.
     const isTextType = columns.map((c) => c.type.name === 'Text' || c.type.name === 'Image' || c.type.name === 'NText');
+    // Temporal values are validated as they are written: the legacy
+    // `validate` would convert them to `Date`.
+    const isTemporal = columns.map((c) => options.useTemporal && isTemporalType(c.type.name));
 
     const buffer = new WritableTrackingBuffer();
 
@@ -152,7 +156,7 @@ export class BulkLoadPayload implements AsyncIterable<Buffer> {
           let value: unknown;
           try {
             const input = isArray ? (row as unknown[])[i] : (row as { [colName: string]: unknown })[c.objName];
-            value = c.type.validate(input, c.collation);
+            value = isTemporal[i] ? input : c.type.validate(input, c.collation);
           } catch (error) {
             throw new InputError(`Column '${c.name}' could not be validated at row index ${rowIndex}`, { cause: error });
           }

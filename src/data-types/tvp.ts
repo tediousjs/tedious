@@ -4,7 +4,7 @@ import { type Collation } from '../collation';
 import { InputError } from '../errors';
 import WritableTrackingBuffer from '../tracking-buffer/writable-tracking-buffer';
 import { isAsyncIterable } from './plp-stream';
-import { hasTemporalColumns } from './temporal';
+import { hasTemporalColumns, isTemporalType, resolveTemporal } from './temporal';
 import { Vector, validateVectorColumn, type VectorBaseType } from './vector';
 
 const TVP_TYPE_ID = 0xF3;
@@ -125,9 +125,12 @@ function writeRow(buffer: WritableTrackingBuffer, columns: TvpColumn[], cells: P
   for (let k = 0, len = row.length; k < len; k++) {
     const column = columns[k];
     const cell = cells[k];
+    // Temporal values are validated as they are written: the legacy
+    // `validate` would convert them to `Date`.
+    const temporal = options.useTemporal && isTemporalType(column.type.name);
 
     try {
-      cell.value = column.type.validate(row[k], collation);
+      cell.value = temporal ? row[k] : column.type.validate(row[k], collation);
     } catch (error) {
       throw new InputError(`TVP column '${column.name}' has invalid data at row index ${rowIndex}`, { cause: error });
     }
@@ -135,7 +138,7 @@ function writeRow(buffer: WritableTrackingBuffer, columns: TvpColumn[], cells: P
     try {
       column.type.writeValue(buffer, cell, options);
     } catch (error) {
-      if (column.type !== Vector) {
+      if (column.type !== Vector && !temporal) {
         throw error;
       }
       throw new InputError(`TVP column '${column.name}' has invalid data at row index ${rowIndex}`, { cause: error });
@@ -195,8 +198,11 @@ const TVP: DataType = {
     // A TVP's `writeValue` always returns the rest of the write, whether
     // its rows are an array or an async iterable.
     const data: ParameterData<TvpValue | null> = { value: validateTable(parameter.value) };
-    if (options.useTemporal && hasTemporalColumns(data.value)) {
-      throw new TypeError('Temporal TVP columns are not supported.');
+    if (options.useTemporal && data.value !== null && hasTemporalColumns(data.value)) {
+      // Temporal columns get the same scale as Temporal parameters. The
+      // caller's table is not modified; its rows are not read here.
+      data.value = { ...data.value, columns: data.value.columns.map((column) => (isTemporalType(column.type.name) ?
+        { ...column, scale: resolveTemporal(column.type.name, null, column.scale).scale } : column)) };
     }
     if (collation) {
       data.collation = collation;

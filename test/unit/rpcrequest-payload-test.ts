@@ -349,15 +349,15 @@ describe('TVP prepared parameter compatibility', function() {
   });
 
   for (const method of ['prepare', 'execute'] as const) {
-    it(`rejects temporal-column TVPs before ${method} dispatch or row consumption when useTemporal is enabled`, async function() {
+    it(`rejects invalid temporal TVP column scales before ${method} dispatch or row consumption when useTemporal is enabled`, async function() {
       const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
       const send = sinon.stub(connection, 'makeRequest');
       try {
-        for (const type of [TYPES.Date, TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset, TYPES.DateTime, TYPES.SmallDateTime]) {
+        for (const type of [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
           let pulled = false;
           const value = {
             name: 'TemporalTable',
-            columns: [{ name: 'd', type }],
+            columns: [{ name: 'd', type, scale: 8 }],
             rows: { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } }
           };
           const callback = sinon.spy();
@@ -381,8 +381,8 @@ describe('TVP prepared parameter compatibility', function() {
           const error = callback.firstCall.args[0];
           assert.instanceOf(error, InputError);
           assert.include(error.message, "'items'");
-          assert.instanceOf(error.cause, TypeError);
-          assert.include(error.cause.message, 'Temporal TVP columns are not supported');
+          assert.instanceOf(error.cause, RangeError);
+          assert.include(error.cause.message, 'scale');
           assert.isFalse(send.called);
           assert.isFalse(pulled);
           assert.isUndefined(request.connection);
