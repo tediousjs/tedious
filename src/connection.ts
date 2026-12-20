@@ -913,8 +913,9 @@ export interface ConnectionOptions {
   /**
    * A boolean determining whether date and time values are represented as
    * `Temporal` objects instead of JavaScript `Date` objects, for both
-   * parameters and results. Requires `globalThis.Temporal` and TDS 7.3.A or
-   * later. See the "Date and time values" section of the README.
+   * parameters and results. Requires `globalThis.Temporal`. Date and time
+   * parameters require TDS 7.3.A or later; this minimum does not apply to
+   * result decoding. See the "Date and time values" section of the README.
    *
    * (default: `false`).
    */
