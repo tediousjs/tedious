@@ -921,6 +921,10 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
         name: 't', type: TYPES.TVP, output: false, value: { name: 'T', columns: [{ name: 'd', type: TYPES.DateTime2, scale: 8 }], rows }
       }, undefined, options), RangeError, 'scale');
       assert.isFalse(pulled);
+      assert.throws(() => resolveParameter({
+        name: 't', type: TYPES.TVP, output: false, value: { name: 'T', columns: [{ name: 'd', type: TYPES.Date }], rows }
+      }, undefined, { ...options, tdsVersion: '7_2' }), TypeError, 'TDS 7.3.A');
+      assert.isFalse(pulled);
 
       for (const [type, value, message] of [
         [TYPES.Date, new Date(), 'globalThis.Temporal'],
@@ -954,6 +958,21 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
         const bulk = connection.newBulkLoad('#t', () => {});
         assert.throws(() => bulk.addColumn('d', TYPES.Time, { scale: 8, nullable: true }), RangeError, 'scale');
         assert.isEmpty(bulk.columns);
+
+        bulk.addColumn('d', TYPES.Date, { nullable: true });
+        assert.isUndefined(connection.checkTemporalSupport(bulk.columns));
+        assert.isUndefined(connection.checkTemporalSupport([{ type: TYPES.Int }]));
+        connection.config.options.tdsVersion = '7_2';
+        connection.state = connection.STATE.LOGGED_IN;
+        const send = sinon.stub(connection, 'makeRequest');
+        const unsupported = await new Promise<Error | null | undefined>((resolve) => {
+          const legacy = connection.newBulkLoad('#t', resolve);
+          legacy.addColumn('d', TYPES.Date, { nullable: true });
+          connection.execBulkLoad(legacy, [[null]]);
+        });
+        assert.instanceOf(unsupported, InputError);
+        assert.include((unsupported!.cause as Error).message, 'TDS 7.3.A');
+        assert.isFalse(send.called);
       } finally {
         connection.close();
       }

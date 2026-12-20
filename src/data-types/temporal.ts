@@ -107,6 +107,12 @@ export function isTemporalType(name: string): boolean {
   return ['Date', 'Time', 'DateTime2', 'DateTimeOffset', 'DateTime', 'SmallDateTime', 'DateTimeN'].includes(name);
 }
 
+export function assertTemporalTdsVersion(tdsVersion: string): void {
+  if (tdsVersion < '7_3_A') {
+    throw new TypeError('Exact temporal values require TDS 7.3.A or later.');
+  }
+}
+
 export function hasTemporalColumns(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || !('columns' in value) || !Array.isArray(value.columns)) {
     return false;

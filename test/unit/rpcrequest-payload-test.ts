@@ -288,6 +288,33 @@ describe('TVP prepared parameter compatibility', function() {
     }
   });
 
+  it('prepares temporal TVP declarations without validating ignored rows when useTemporal is enabled', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.stub(connection, 'makeRequest');
+    try {
+      let pulled = false;
+      for (const rows of [undefined, 42, [[new Date()]], { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } }]) {
+        send.resetHistory();
+        const value = { name: 'TimeTable', schema: 'dbo', columns: [{ name: 't', type: TYPES.Time }], rows };
+        const callback = sinon.spy();
+        const request = new Request('SELECT * FROM @items', callback);
+        request.addParameter('items', TYPES.TVP, value);
+
+        connection.prepare(request);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        assert.isFalse(callback.called);
+        assert.isTrue(send.calledOnce);
+        const payload = send.firstCall.args[2] as RpcRequestPayload;
+        assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@items dbo.TimeTable readonly');
+        assert.strictEqual(request.parameters[0].value, value);
+      }
+      assert.isFalse(pulled);
+    } finally {
+      connection.close();
+    }
+  });
+
   it('executes a non-temporal TVP with the supplied rows rather than the prepare value', async function() {
     const connection = new Connection({ server: 'unused', options: {} });
     const send = sinon.stub(connection, 'makeRequest');

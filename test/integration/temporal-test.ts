@@ -103,6 +103,17 @@ describe(`Temporal date and time values (TDS ${tdsVersion})`, function() {
         });
       }
     }
+
+    it('refuses temporal bulk load columns below TDS 7.3A before INSERT BULK, preserving connection reuse', async function() {
+      const error = await new Promise<Error | null | undefined>((resolve) => {
+        const bulk = connection.newBulkLoad('#unused', resolve);
+        bulk.addColumn('d', TYPES.DateTime, { nullable: true });
+        connection.execBulkLoad(bulk, [[dateTime]]);
+      });
+      assert.instanceOf(error, InputError);
+      assert.include((error?.cause as Error).message, 'TDS 7.3.A');
+      assert.deepEqual((await run('SELECT 1')).rows, [[1]]);
+    });
     return;
   }
 

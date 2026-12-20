@@ -34,7 +34,7 @@ import MessageIO from './message-io';
 import { Parser as TokenStreamParser } from './token/token-stream-parser';
 import { Transaction, ISOLATION_LEVEL, assertValidIsolationLevel } from './transaction';
 import { ConnectionError, InputError, RequestError } from './errors';
-import { isTemporalType, hasTemporalColumns } from './data-types/temporal';
+import { assertTemporalTdsVersion, isTemporalType, hasTemporalColumns } from './data-types/temporal';
 import { connectInParallel, connectInSequence } from './connector';
 import { name as libraryName } from './library';
 import { versions } from './tds-versions';
@@ -2948,6 +2948,24 @@ class Connection extends EventEmitter {
   }
 
   /**
+   * Returns an error if any of the given bulk load columns is a date or time
+   * column that can not be sent with `useTemporal` on this connection's TDS
+   * version, and `undefined` otherwise.
+   *
+   * @private
+   */
+  checkTemporalSupport(columns: readonly { type: DataType }[]): InputError | undefined {
+    if (!this.config.options.useTemporal || !columns.some((column) => isTemporalType(column.type.name))) {
+      return undefined;
+    }
+    try {
+      assertTemporalTdsVersion(this.config.options.tdsVersion);
+    } catch (error) {
+      return new InputError('Bulk load date and time columns could not be validated', { cause: error });
+    }
+  }
+
+  /**
    * Returns an error if any of the given types is a vector type that can not
    * be sent on this connection because the required vector support was not
    * negotiated, and `undefined` otherwise. A vector type's required version
@@ -3188,13 +3206,14 @@ class Connection extends EventEmitter {
 
     // Checked before the `INSERT BULK` statement is sent: once the server has
     // accepted it, it expects the bulk load data.
-    const vectorError = this.state === this.STATE.LOGGED_IN && !bulkLoad.canceled && !signal?.aborted ? this.checkVectorSupport(bulkLoad.columns) : undefined;
-    if (vectorError) {
-      this.debug.log(vectorError.message);
+    const unsupportedError = this.state === this.STATE.LOGGED_IN && !bulkLoad.canceled && !signal?.aborted ?
+      this.checkVectorSupport(bulkLoad.columns) ?? this.checkTemporalSupport(bulkLoad.columns) : undefined;
+    if (unsupportedError) {
+      this.debug.log(unsupportedError.message);
       payload.close();
-      bulkLoad.error = vectorError;
+      bulkLoad.error = unsupportedError;
       process.nextTick(() => {
-        bulkLoad.callback(vectorError);
+        bulkLoad.callback(unsupportedError);
       });
       return;
     }
@@ -3290,7 +3309,8 @@ class Connection extends EventEmitter {
           return { ...parameter, ...resolved.data };
         }
         if (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value)) {
-          this.resolveRequestParameter(parameter);
+          // Only the columns are declared; the rows are ignored at prepare.
+          this.resolveRequestParameter({ ...parameter, value: { ...parameter.value as object, rows: [] } });
         }
         return parameter;
       });

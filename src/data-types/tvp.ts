@@ -4,7 +4,7 @@ import { type Collation } from '../collation';
 import { InputError } from '../errors';
 import WritableTrackingBuffer from '../tracking-buffer/writable-tracking-buffer';
 import { isAsyncIterable } from './plp-stream';
-import { hasTemporalColumns, isTemporalType, resolveTemporal } from './temporal';
+import { assertTemporalTdsVersion, hasTemporalColumns, isTemporalType, resolveTemporal } from './temporal';
 import { Vector, validateVectorColumn, type VectorBaseType } from './vector';
 
 const TVP_TYPE_ID = 0xF3;
@@ -199,6 +199,7 @@ const TVP: DataType = {
     // its rows are an array or an async iterable.
     const data: ParameterData<TvpValue | null> = { value: validateTable(parameter.value) };
     if (options.useTemporal && data.value !== null && hasTemporalColumns(data.value)) {
+      assertTemporalTdsVersion(options.tdsVersion);
       // Temporal columns get the same scale as Temporal parameters. The
       // caller's table is not modified; its rows are not read here.
       data.value = { ...data.value, columns: data.value.columns.map((column) => (isTemporalType(column.type.name) ?
