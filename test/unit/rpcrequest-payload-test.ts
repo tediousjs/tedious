@@ -315,6 +315,43 @@ describe('TVP prepared parameter compatibility', function() {
     }
   });
 
+  it('validates inherited temporal TVP columns at prepare without reading a rows getter', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.stub(connection, 'makeRequest');
+    const columns = [{ name: 't', type: TYPES.Time, scale: 3 }];
+    class TimeTable {
+      name = 'TimeTable';
+      get columns() { return columns; }
+    }
+    const value = new TimeTable();
+    const readRows = sinon.stub().throws(new Error('rows must not be read at prepare'));
+    Object.defineProperty(value, 'rows', { enumerable: true, get: readRows });
+    try {
+      const callback = sinon.spy();
+      const request = new Request('SELECT * FROM @items', callback);
+      request.addParameter('items', TYPES.TVP, value);
+      connection.prepare(request);
+
+      assert.isTrue(send.calledOnce);
+      const payload = send.firstCall.args[2] as RpcRequestPayload;
+      assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@items TimeTable readonly');
+
+      columns[0].scale = 8;
+      const invalidRequest = new Request('SELECT * FROM @items', callback);
+      invalidRequest.addParameter('items', TYPES.TVP, value);
+      connection.prepare(invalidRequest);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.isTrue(send.calledOnce);
+      assert.isTrue(callback.calledOnce);
+      assert.instanceOf(callback.firstCall.args[0], InputError);
+      assert.instanceOf(callback.firstCall.args[0].cause, RangeError);
+      assert.isFalse(readRows.called);
+    } finally {
+      connection.close();
+    }
+  });
+
   it('prepares non-temporal TVP declarations without resolving ignored rows when useTemporal is enabled', async function() {
     const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
     const send = sinon.stub(connection, 'makeRequest');

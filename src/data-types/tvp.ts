@@ -37,6 +37,10 @@ interface TvpValue {
   rows: TvpRow[] | AsyncIterable<TvpRow>;
 }
 
+interface TvpParameterData extends ParameterData<TvpValue | null> {
+  columns?: TvpColumn[];
+}
+
 function validateTable(value: unknown): TvpValue | null {
   if (value == null) {
     return null;
@@ -101,9 +105,9 @@ function writeColumns(buffer: WritableTrackingBuffer, columns: TvpColumn[], opti
   buffer.writeBuffer(TVP_END_TOKEN);
 }
 
-function writeColumnMetadata(buffer: WritableTrackingBuffer, value: TvpValue, options: InternalConnectionOptions) {
-  buffer.writeUInt16LE(value.columns.length);
-  writeColumns(buffer, value.columns, options);
+function writeColumnMetadata(buffer: WritableTrackingBuffer, columns: TvpColumn[], options: InternalConnectionOptions) {
+  buffer.writeUInt16LE(columns.length);
+  writeColumns(buffer, columns, options);
 }
 
 // Validates and writes a row cell by cell. A cell that fails validation
@@ -148,12 +152,12 @@ function writeRow(buffer: WritableTrackingBuffer, columns: TvpColumn[], cells: P
 
 // Rows given as an array are written in a synchronous loop, so the only
 // asynchrony is the yield for every chunk's worth of rows.
-async function * writeRows(buffer: WritableTrackingBuffer, value: TvpValue, rows: TvpRow[], collation: Collation | undefined, options: InternalConnectionOptions): AsyncGenerator<void, void> {
-  writeColumnMetadata(buffer, value, options);
-  const cells = cellsFor(value.columns);
+async function * writeRows(buffer: WritableTrackingBuffer, columns: TvpColumn[], rows: TvpRow[], collation: Collation | undefined, options: InternalConnectionOptions): AsyncGenerator<void, void> {
+  writeColumnMetadata(buffer, columns, options);
+  const cells = cellsFor(columns);
 
   for (let i = 0, len = rows.length; i < len; i++) {
-    writeRow(buffer, value.columns, cells, rows[i], i, collation, options);
+    writeRow(buffer, columns, cells, rows[i], i, collation, options);
 
     if (buffer.length >= WritableTrackingBuffer.CHUNK_SIZE) {
       yield;
@@ -163,13 +167,13 @@ async function * writeRows(buffer: WritableTrackingBuffer, value: TvpValue, rows
   buffer.writeBuffer(TVP_END_TOKEN);
 }
 
-async function * writeRowsFrom(buffer: WritableTrackingBuffer, value: TvpValue, rows: AsyncIterable<TvpRow>, collation: Collation | undefined, options: InternalConnectionOptions): AsyncGenerator<void, void> {
-  writeColumnMetadata(buffer, value, options);
-  const cells = cellsFor(value.columns);
+async function * writeRowsFrom(buffer: WritableTrackingBuffer, columns: TvpColumn[], rows: AsyncIterable<TvpRow>, collation: Collation | undefined, options: InternalConnectionOptions): AsyncGenerator<void, void> {
+  writeColumnMetadata(buffer, columns, options);
+  const cells = cellsFor(columns);
 
   let rowIndex = 0;
   for await (const row of rows) {
-    writeRow(buffer, value.columns, cells, row, rowIndex++, collation, options);
+    writeRow(buffer, columns, cells, row, rowIndex++, collation, options);
 
     if (buffer.length >= WritableTrackingBuffer.CHUNK_SIZE) {
       yield;
@@ -197,13 +201,18 @@ const TVP: DataType = {
   resolve(parameter, collation, options) {
     // A TVP's `writeValue` always returns the rest of the write, whether
     // its rows are an array or an async iterable.
-    const data: ParameterData<TvpValue | null> = { value: validateTable(parameter.value) };
+    const data: TvpParameterData = { value: validateTable(parameter.value) };
     if (options.useTemporal && data.value !== null && hasTemporalColumns(data.value)) {
       assertTemporalTdsVersion(options.tdsVersion);
-      // Temporal columns get the same scale as Temporal parameters. The
-      // caller's table is not modified; its rows are not read here.
-      data.value = { ...data.value, columns: data.value.columns.map((column) => (isTemporalType(column.type.name) ?
-        { ...column, scale: resolveTemporal(column.type.name, null, column.scale).scale } : column)) };
+      // Keep the original table as the request value for subsequent executions.
+      data.columns = data.value.columns.map((column) => (isTemporalType(column.type.name) ? {
+        name: column.name,
+        type: column.type,
+        length: column.length,
+        precision: column.precision,
+        scale: resolveTemporal(column.type.name, null, column.scale).scale,
+        baseType: column.baseType
+      } : column));
     }
     if (collation) {
       data.collation = collation;
@@ -216,7 +225,7 @@ const TVP: DataType = {
     writeTvpTypeInfo(buffer, parameter.value as TvpValue | null);
   },
 
-  async * writeValue(buffer, parameter, options) {
+  async * writeValue(buffer, parameter: ParameterData & Pick<TvpParameterData, 'columns'>, options) {
     const value = parameter.value as TvpValue | null;
 
     if (value == null) {
@@ -224,12 +233,14 @@ const TVP: DataType = {
       return;
     }
 
-    if (Array.isArray(value.rows)) {
-      yield * writeRows(buffer, value, value.rows, parameter.collation, options);
+    const columns = parameter.columns ?? value.columns;
+    const rows = value.rows;
+    if (Array.isArray(rows)) {
+      yield * writeRows(buffer, columns, rows, parameter.collation, options);
       return;
     }
 
-    yield * writeRowsFrom(buffer, value, value.rows, parameter.collation, options);
+    yield * writeRowsFrom(buffer, columns, rows, parameter.collation, options);
   }
 };
 

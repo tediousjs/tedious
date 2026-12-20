@@ -910,7 +910,7 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
 
       const expectedRows = Buffer.concat([Buffer.from([0x01]), cells(values), Buffer.from([0x01]), cells(nulls), Buffer.from([0x00])]);
       assert.deepEqual(data.subarray(data.length - expectedRows.length), expectedRows);
-      assert.deepEqual((resolved.data.value as typeof table).columns.map((column) => column.scale), fixtures.map(([, , , scale]) => scale));
+      assert.strictEqual(resolved.data.value, table);
       assert.deepEqual(table.columns.map((column) => column.scale), fixtures.map(([, scale]) => scale), 'the caller columns are not modified');
     });
 
@@ -935,19 +935,50 @@ describe('date, time, datetime2 and datetimeoffset values', function() {
       assert.deepEqual(data.subarray(data.length - expectedRows.length), expectedRows);
     });
 
-    it('resolves mixed temporal and non-temporal TVP columns without modifying the caller', async function() {
+    it('writes mixed TVPs with inherited table and column fields', async function() {
       const time = Temporal.PlainTime.from('12:34:56.1234567');
-      const temporalColumn: { name: string, type: DataType, scale?: number } = { name: 't', type: TYPES.Time };
-      const integerColumn: { name: string, type: DataType, scale?: number } = { name: 'id', type: TYPES.Int };
-      const table = { name: 'MixedTable', columns: [temporalColumn, integerColumn], rows: [[time, 7]] };
-      const { resolved } = await writeTvp(table);
-      const resolvedColumns = (resolved.data.value as typeof table).columns;
+      const temporalColumn = new class {
+        get name() { return 't'; }
+        get type() { return TYPES.Time; }
+      }();
+      const integerColumn = { name: 'id', type: TYPES.Int };
+      const table = new class {
+        columns = [temporalColumn, integerColumn];
+        get name() { return 'MixedTable'; }
+        get schema() { return 'dbo'; }
+        get rows() { return [[time, '7']]; }
+      }();
+      const expected = { name: table.name, schema: table.schema, columns: [{ name: 't', type: TYPES.Time, scale: 7 }, integerColumn], rows: [[time, 7]] };
+      const { resolved, data } = await writeTvp(table);
+      const actualTypeInfo = new WritableTrackingBuffer();
+      const expectedTypeInfo = new WritableTrackingBuffer();
+      TYPES.TVP.writeTypeInfo(actualTypeInfo, resolved.data, options);
+      TYPES.TVP.writeTypeInfo(expectedTypeInfo, { value: expected }, options);
 
-      assert.notStrictEqual(resolvedColumns[0], temporalColumn);
-      assert.strictEqual(resolvedColumns[0].scale, 7);
-      assert.strictEqual(resolvedColumns[1], integerColumn);
+      assert.deepEqual(actualTypeInfo.data, expectedTypeInfo.data);
+      assert.deepEqual(data, (await writeTvp(expected)).data);
       assert.isFalse('scale' in temporalColumn);
       assert.isFalse('scale' in integerColumn);
+    });
+
+    it('resolves current TVP rows and scales each time a request is validated', async function() {
+      const request = new Request('SELECT * FROM @items', () => {});
+      const column = { name: 't', type: TYPES.Time, scale: 7 };
+      const table = { name: 'TimeTable', columns: [column], rows: [[Temporal.PlainTime.from('12:34:56.1234567')]] };
+      request.addParameter('items', TYPES.TVP, table);
+      request.validateParameters(undefined, options);
+
+      const next = Temporal.PlainTime.from('01:02:03');
+      table.rows = [[next]];
+      column.scale = 0;
+      request.validateParameters(undefined, options);
+      const buffer = new WritableTrackingBuffer();
+      const writing = TYPES.TVP.writeValue(buffer, request.resolvedParameters[0].data, options) as AsyncGenerator<void>;
+      while (!(await writing.next()).done) { /* drain */ }
+
+      const expectedRow = Buffer.concat([Buffer.from([0x01]), encode(TYPES.Time, next, 0), Buffer.from([0x00])]);
+      assert.deepEqual(buffer.data.subarray(buffer.data.length - expectedRow.length), expectedRow);
+      assert.strictEqual(request.parameters[0].value, table);
     });
 
     it('rejects invalid TVP column scales before reading rows, and invalid cells with the column and row', async function() {

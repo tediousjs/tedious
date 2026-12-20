@@ -3310,7 +3310,7 @@ class Connection extends EventEmitter {
         }
         if (parameter.type.name === 'TVP' && hasTemporalColumns(parameter.value)) {
           // Only the columns are declared; the rows are ignored at prepare.
-          this.resolveRequestParameter({ ...parameter, value: { ...parameter.value as object, rows: [] } });
+          this.resolveRequestParameter({ ...parameter, value: { columns: parameter.value.columns, rows: [] } });
         }
         return parameter;
       });

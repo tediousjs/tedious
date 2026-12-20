@@ -113,7 +113,7 @@ export function assertTemporalTdsVersion(tdsVersion: string): void {
   }
 }
 
-export function hasTemporalColumns(value: unknown): boolean {
+export function hasTemporalColumns(value: unknown): value is { columns: unknown[] } {
   if (typeof value !== 'object' || value === null || !('columns' in value) || !Array.isArray(value.columns)) {
     return false;
   }
