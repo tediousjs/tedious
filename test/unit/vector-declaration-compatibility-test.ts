@@ -107,6 +107,59 @@ describe('VECTOR declaration compatibility', function() {
     });
   }
 
+  it('emits one asynchronous error for an invalid VECTOR declaration when a listener is registered', async function() {
+    const connection = new Connection({ server: 'localhost' });
+    const send = sinon.spy(connection, 'makeRequest');
+    const callback = sinon.spy();
+    const error = sinon.spy();
+    const prepared = sinon.spy();
+    const completed = sinon.spy();
+    const request = new Request('SELECT @v', callback);
+    request.addParameter('v', TYPES.Vector, new Float32Array([NaN]));
+    request.on('error', error);
+    request.on('prepared', prepared);
+    request.on('requestCompleted', completed);
+
+    connection.prepare(request);
+    assert.isFalse(error.called);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.isTrue(error.calledOnce);
+    assert.instanceOf(error.firstCall.args[0], RequestError);
+    assert.strictEqual(error.firstCall.args[0].code, 'EPARAM');
+    assert.isFalse(callback.called);
+    assert.isFalse(prepared.called);
+    assert.isFalse(completed.called);
+    assert.isFalse(send.called);
+    assert.isFalse(request.preparing);
+  });
+
+  for (const wasActive of [false, true]) {
+    it(`keeps preflight failures off the error event when a request ${wasActive ? 'finishes' : 'starts'} before delivery`, async function() {
+      const connection = new Connection({ server: 'localhost' });
+      const callback = sinon.spy();
+      const error = sinon.spy();
+      const request = new Request('SELECT @v', callback);
+      request.addParameter('v', TYPES.Vector, new Float32Array([NaN]));
+      request.on('error', error);
+      connection.request = wasActive ? request : undefined;
+      connection.prepare(request);
+
+      const activeError = new RequestError('active failure', 'EREQUEST');
+      connection.request = wasActive ? undefined : request;
+      request.preparing = !wasActive;
+      request.error = activeError;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.isTrue(callback.calledOnce);
+      assert.instanceOf(callback.firstCall.args[0], RequestError);
+      assert.notStrictEqual(callback.firstCall.args[0], activeError);
+      assert.isFalse(error.called);
+      assert.strictEqual(request.preparing, !wasActive);
+      assert.strictEqual(request.error, activeError);
+    });
+  }
+
   for (const originalError of [undefined, new RequestError('original failure', 'EREQUEST')]) {
     it(`preserves an active request's ${originalError ? 'error' : 'successful result'} when a second prepare fails`, async function() {
       const connection = new Connection({ server: 'localhost' });
@@ -114,6 +167,8 @@ describe('VECTOR declaration compatibility', function() {
       let completedCount = 0;
       const request = new Request('SELECT @v', () => { callbackCount++; });
       request.addParameter('v', TYPES.Vector);
+      const errorEvent = sinon.spy();
+      request.on('error', errorEvent);
       request.on('requestCompleted', () => { completedCount++; });
       connection.request = request;
       request.error = originalError;
@@ -126,6 +181,7 @@ describe('VECTOR declaration compatibility', function() {
       assert.instanceOf(await completed, RequestError);
       assert.strictEqual(callbackCount, 1);
       assert.strictEqual(completedCount, 0);
+      assert.isFalse(errorEvent.called);
       assert.strictEqual(request.callback, callback);
       assert.strictEqual(connection.request, request);
       assert.strictEqual(request.error, originalError);

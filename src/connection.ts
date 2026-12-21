@@ -3247,14 +3247,23 @@ class Connection extends EventEmitter {
     }) : null;
     if (declaration.error) {
       const error = declaration.error;
-      if (this.request !== request) {
+      const wasActive = this.request === request;
+      if (!wasActive) {
         request.error = error;
       }
-      const callback = this.request === request ? request.userCallback : request.callback;
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        callback.call(request, error);
+        if (wasActive || this.request === request) {
+          request.userCallback(error);
+          return;
+        }
+
+        if (request.listenerCount('error') > 0) {
+          request.emit('error', error);
+        } else {
+          request.callback(error);
+        }
       });
 
       return;
