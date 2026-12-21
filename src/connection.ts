@@ -3260,6 +3260,7 @@ class Connection extends EventEmitter {
         }
 
         if (request.listenerCount('error') > 0) {
+          request.canceled = false;
           request.emit('error', error);
         } else {
           request.callback(error);

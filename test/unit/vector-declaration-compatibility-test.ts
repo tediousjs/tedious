@@ -134,6 +134,37 @@ describe('VECTOR declaration compatibility', function() {
     assert.isFalse(request.preparing);
   });
 
+  it('clears canceled state before an error listener retries a failed VECTOR prepare', async function() {
+    const connection = new Connection({ server: 'localhost' });
+    const send = sinon.stub(connection, 'makeRequest').callsFake((request) => {
+      request.callback(request.canceled ? new RequestError('Canceled.', 'ECANCEL') : undefined);
+    });
+    const errors: Error[] = [];
+    let canceledOnError: boolean | undefined;
+    const request = new Request('SELECT @v', () => {});
+    request.addParameter('v', TYPES.Vector, new Float32Array([NaN]));
+    request.on('error', (error) => {
+      errors.push(error);
+      if (errors.length === 1) {
+        canceledOnError = request.canceled;
+        request.parameters[0].value = new Float32Array([1, 2, 3]);
+        connection.prepare(request);
+      }
+    });
+    const prepared = sinon.spy();
+    request.on('prepared', prepared);
+    request.canceled = true;
+
+    connection.prepare(request);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.lengthOf(errors, 1);
+    assert.isFalse(canceledOnError);
+    assert.isTrue(prepared.calledOnce);
+    assert.isTrue(send.calledOnce);
+    assert.isFalse(request.canceled);
+  });
+
   for (const wasActive of [false, true]) {
     it(`keeps preflight failures off the error event when a request ${wasActive ? 'finishes' : 'starts'} before delivery`, async function() {
       const connection = new Connection({ server: 'localhost' });
