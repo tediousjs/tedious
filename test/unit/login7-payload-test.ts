@@ -91,7 +91,7 @@ describe('Login7Payload', function() {
       }
     }
 
-    for (const tdsVersion of ['7_1', '7_2', '7_3_A', '7_3_B'] as const) {
+    for (const tdsVersion of ['7_1', '7_2', '7_3_A', '7_3_B', '8_0'] as const) {
       it(`omits feature extensions for TDS ${tdsVersion}`, function() {
         const payload = new Login7Payload({
           tdsVersion: versions[tdsVersion],

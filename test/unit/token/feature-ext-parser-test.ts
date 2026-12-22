@@ -44,6 +44,20 @@ describe('Feature Ext Parser', () => {
     assert.isTrue((await parser.next()).done);
   });
 
+  it('does not accept USERAGENT in place of a required FedAuth acknowledgement', async function() {
+    const data = Buffer.from([0xAE, 0x10, 4, 0, 0, 0, 1, 0, 0, 0, 0xFF]);
+    const { value: token } = await StreamParser.parseTokens([data], options).next();
+    assert.instanceOf(token, FeatureExtAckToken);
+
+    const handler = new Login7TokenHandler(new Connection({
+      server: 'localhost',
+      authentication: { type: 'azure-active-directory-access-token', options: { token: 'token' } }
+    }));
+    handler.onFeatureExtAck(token);
+
+    assert.strictEqual(handler.loginError?.message, 'Did not receive Active Directory authentication acknowledgement');
+  });
+
   it('still rejects acknowledgements for unknown features', async function() {
     const parser = StreamParser.parseTokens([Buffer.from([0xAE, 0xEE, 0, 0, 0, 0, 0xFF])], options);
     const { value: token } = await parser.next();
