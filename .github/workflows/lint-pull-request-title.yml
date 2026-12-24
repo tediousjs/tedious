@@ -33,17 +33,19 @@ jobs:
   # into `master` would publish a new major version right away.
   breaking-change:
     name: Check Target Branch
-    # The pull request that releases a new major version is the exception.
-    if: >-
-      github.event.pull_request.base.ref == 'master' && !(
-        github.event.pull_request.head.ref == 'beta' &&
-        github.event.pull_request.head.repo.full_name == github.repository
-      )
+    if: github.event.pull_request.base.ref == 'master'
     runs-on: ubuntu-latest
     steps:
       - env:
           TITLE: ${{ github.event.pull_request.title }}
+          HEAD: ${{ github.event.pull_request.head.label }}
+          BETA: ${{ github.repository_owner }}:beta
         run: |
+          if [[ "$HEAD" == "$BETA" ]]; then
+            echo "::error::Do not merge beta with a pull request. Run the \"Release major version\" workflow instead."
+            exit 1
+          fi
+
           pattern='^[a-z]+(\([^)]*\))?!:'
           if [[ "$TITLE" =~ $pattern ]]; then
             echo "::error::This pull request is a breaking change. Click \"Edit\" next to its title and change the base branch from master to beta."

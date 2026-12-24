@@ -1,0 +1,108 @@
+name: Release major version
+
+# Moves `master` to the tip of `beta`, which makes semantic-release publish
+# the breaking changes from `beta` as a new major version. By default, this is
+# a dry run that only shows what would be released. See `RELEASING.md`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Dry run: only show what the release would contain'
+        type: boolean
+        default: true
+
+concurrency:
+  # Shared with `update-beta.yml`, which also moves branches.
+  group: release-branches
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  preview:
+    name: Preview
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+
+    permissions:
+      actions: read # to check the test results of `beta`
+      contents: write # semantic-release checks that it could push, even in a dry run
+
+    outputs:
+      sha: ${{ steps.beta.outputs.sha }}
+
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+
+    # `master` can only be moved to `beta` if it has no commits of its own.
+    - name: Check that beta is up to date
+      id: beta
+      run: |
+        if ! git merge-base --is-ancestor origin/master origin/beta; then
+          echo "::error::beta is missing changes from master. Run the \"Update beta\" workflow, wait for the tests on beta to pass, and try again."
+          exit 1
+        fi
+
+        git merge --ff-only origin/beta
+        echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+    - name: Use Node.js 22
+      uses: actions/setup-node@v7.1.0
+      with:
+        node-version: 22
+        cache: 'npm'
+
+    - run: npm ci
+
+    - name: Preview the release
+      id: preview
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: node .github/scripts/preview-release.mjs
+
+    - name: Check that this is a major version
+      env:
+        TYPE: ${{ steps.preview.outputs.type }}
+      run: |
+        if [[ "$TYPE" != "major" ]]; then
+          echo "::error::There are no breaking changes on beta to release."
+          exit 1
+        fi
+
+    - name: Check that the tests on beta have passed
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SHA: ${{ steps.beta.outputs.sha }}
+      run: |
+        if ! .github/scripts/ci-passed.sh beta "$SHA"; then
+          echo "::error::The tests on beta have not passed. Wait for them or re-run the failed jobs, and try again."
+          exit 1
+        fi
+
+  release:
+    name: Release
+    needs: preview
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-latest
+    environment: release
+
+    permissions:
+      contents: read
+
+    steps:
+    # Pushes with the deploy key, which may push to `master` without a pull
+    # request and, unlike `GITHUB_TOKEN`, starts the run that publishes.
+    - uses: actions/checkout@v7.0.1 # zizmor: ignore[artipacked]
+      with:
+        fetch-depth: 0
+        ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+    # Fails without changing anything if `master` has moved in the meantime.
+    - name: Move master to beta
+      env:
+        SHA: ${{ needs.preview.outputs.sha }}
+      run: git push origin "${SHA:?}:refs/heads/master"

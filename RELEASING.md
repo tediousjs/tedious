@@ -28,30 +28,32 @@ The new version is published once the SQL Server tests have passed on the branch
 | `master` | `20.7.0` | `next`, then `latest` after a week |
 | `beta` | `21.0.0-beta.1` | `beta` |
 
-To move a version from `next` to `latest` without waiting for a week, run the [Release workflow](https://github.com/tediousjs/tedious/actions/workflows/release.yml) with `force`.
+To move a version from `next` to `latest` without waiting for a week, run the [Promote to latest](https://github.com/tediousjs/tedious/actions/workflows/release.yml) workflow with `force`.
 
 ## Releasing a major version
 
-This needs a repository admin.
+1. Run the [Release major version](https://github.com/tediousjs/tedious/actions/workflows/release-major.yml) workflow. By default, this is a dry run: its summary shows the new version and its release notes.
+2. If that looks right, run it again with `dry-run` unticked.
 
-1. Merge `master` into `beta`, so that `beta` has all the latest changes. This can also be done at any other time, for example to get a fix into the next beta version.
+The workflow moves `master` to the tip of `beta`, and the new version is then published like any other. It stops and tells you what to do if `beta` is missing changes from `master`, has failing tests, or has no breaking changes.
 
-   ```sh
-   git fetch origin
-   git switch beta
-   git merge --ff-only origin/beta
-   git merge origin/master
-   git push origin beta
-   ```
+Do not open a pull request from `beta` to `master`. Squashing it would turn the whole release into a single changelog entry.
 
-2. Open a pull request from `beta` to `master` and wait for its checks to pass. **Do not click "Squash and merge" on this one**, because that would turn the whole release into a single changelog entry.
+## Keeping `beta` up to date
 
-3. Merge it from the command line. GitHub marks the pull request as merged after the push.
+The [Update beta](https://github.com/tediousjs/tedious/actions/workflows/update-beta.yml) workflow merges `master` into `beta` every day. You can also run it by hand, for example to get a fix into the next beta version.
 
-   ```sh
-   git fetch origin
-   git switch master
-   git merge --ff-only origin/master
-   git merge --no-ff origin/beta
-   git push origin master
-   ```
+If it fails because of conflicting changes, merge the branches by hand:
+
+```sh
+git fetch origin
+git switch beta
+git merge --ff-only origin/beta
+git merge origin/master
+# Resolve the conflicts and commit the merge
+git push origin beta
+```
+
+## Setup
+
+The workflows push to `beta` and `master` with a [deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys). It belongs to the repository and not to a person. The private key is stored as `RELEASE_DEPLOY_KEY` in the `release` environment, which only workflows on `master` can use.
