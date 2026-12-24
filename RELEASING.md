@@ -1,58 +1,52 @@
 # Releasing
 
-This page is for maintainers. Contributors only need the [contributing guide](CONTRIBUTING.md).
-
-Releases are published by [semantic-release](https://semantic-release.gitbook.io/) when a push to a release branch passes the SQL Server tests. Nobody sets version numbers by hand.
-
-| Branch | Contains | Version | npm dist-tag |
-| --- | --- | --- | --- |
-| `master` | Fixes, features and everything else | `20.7.0` | `next`, then `latest` once the version has been on `next` for a week |
-| `beta` | Breaking changes for the next major version | `21.0.0-beta.1` | `beta` |
-
-A scheduled workflow moves versions from `next` to `latest`. To skip the one-week wait, run the [Release workflow](https://github.com/tediousjs/tedious/actions/workflows/release.yml) with `force`.
+This page is for maintainers. Releases are published automatically by [semantic-release](https://semantic-release.gitbook.io/), so most of the time, merging pull requests is all there is to do.
 
 ## Merging pull requests
 
-Pull requests are squash-merged with their title as the commit message. The title decides which version is released, so check it before merging:
+1. **Check the title.** It ends up in the release notes and decides what is released:
 
-| Title | Release |
-| --- | --- |
-| `fix: ...`, `perf: ...` | Patch |
-| `feat: ...` | Minor |
-| Any type with a `!`, such as `feat!: ...` | Major |
-| `docs: ...`, `test: ...`, `refactor: ...`, `ci: ...`, `chore: ...` | None |
+   | Title | Release |
+   | --- | --- |
+   | `fix: ...`, `perf: ...` | Patch |
+   | `feat: ...` | Minor |
+   | Any type with a `!`, such as `feat!: ...` | Major |
+   | `docs: ...`, `test: ...`, `refactor: ...`, `ci: ...`, `chore: ...` | None |
 
-### Breaking changes
+2. **Check the branch.** Breaking changes go to `beta`, everything else goes to `master`. If a title has a `!` but the pull request targets `master`, a check fails. To fix it, click "Edit" next to the title and change the base branch to `beta`.
 
-Contributors open every pull request against `master`. If a change is breaking, do this before merging it:
-
-1. Change the base branch of the pull request to `beta`. If this makes unrelated commits show up, [update `beta`](#keeping-beta-up-to-date) first.
-2. Add a `!` to the title, such as `feat!: remove the foo option`.
-3. When squashing, make sure the commit message has a `BREAKING CHANGE:` footer. Its text goes into the release notes, so describe what changes for users and what they need to do:
+3. **Click "Squash and merge".** For a breaking change, make sure that the commit message has a `BREAKING CHANGE:` footer that tells users what changes and what they need to do:
 
    ```
    BREAKING CHANGE: The `foo` option has been removed. Use `bar` instead.
    ```
 
-A breaking change that is merged into `master` by mistake is released as a major version on `next` right away.
+The new version is published once the SQL Server tests have passed on the branch:
 
-## Keeping `beta` up to date
+| Branch | Version | npm dist-tag |
+| --- | --- | --- |
+| `master` | `20.7.0` | `next`, then `latest` after a week |
+| `beta` | `21.0.0-beta.1` | `beta` |
 
-Merge `master` into `beta` regularly, so that the betas include the latest fixes:
-
-```sh
-git fetch origin
-git switch beta
-git merge --ff-only origin/beta
-git merge origin/master
-git push origin beta
-```
+To move a version from `next` to `latest` without waiting for a week, run the [Release workflow](https://github.com/tediousjs/tedious/actions/workflows/release.yml) with `force`.
 
 ## Releasing a major version
 
-1. [Update `beta`](#keeping-beta-up-to-date).
-2. Open a pull request from `beta` to `master` and wait for its checks to pass.
-3. Have a repository admin merge it from the command line:
+This needs a repository admin.
+
+1. Merge `master` into `beta`, so that `beta` has all the latest changes. This can also be done at any other time, for example to get a fix into the next beta version.
+
+   ```sh
+   git fetch origin
+   git switch beta
+   git merge --ff-only origin/beta
+   git merge origin/master
+   git push origin beta
+   ```
+
+2. Open a pull request from `beta` to `master` and wait for its checks to pass. **Do not click "Squash and merge" on this one**, because that would turn the whole release into a single changelog entry.
+
+3. Merge it from the command line. GitHub marks the pull request as merged after the push.
 
    ```sh
    git fetch origin
@@ -61,7 +55,3 @@ git push origin beta
    git merge --no-ff origin/beta
    git push origin master
    ```
-
-GitHub marks the pull request as merged after the push. Do not use its merge button: the repository only allows squash merges, and squashing would turn the whole release into a single changelog entry. With a merge commit, semantic-release sees the commit of each pull request that was merged into `beta`.
-
-The push publishes the new major version to `next`, and it moves to `latest` like any other release.

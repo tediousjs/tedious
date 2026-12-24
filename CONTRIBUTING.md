@@ -14,6 +14,6 @@ Give the pull request a title that starts with the type of change, for example:
 
 The titles follow [Conventional Commits](https://www.conventionalcommits.org/) and end up in the release notes. If you are not sure which type fits, pick the closest one and a maintainer will adjust it.
 
-If your change could break existing code, such as by removing an option or changing a default, say so in the description. You do not have to do anything else: a maintainer takes care of the title, the branch and the release.
+If your change could break existing code, such as by removing an option or changing a default, add a `!` after the type (`feat!: remove the foo option`) and open the pull request against `beta` instead. A check reminds you if you forget. If you are not sure whether a change is breaking, open it against `master` and mention it in the description.
 
 Maintainers can find the release process in [RELEASING.md](RELEASING.md).
