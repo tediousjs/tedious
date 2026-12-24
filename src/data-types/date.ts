@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { daysSinceYearOne } from './temporal';
+import { daysSinceYearOne, writeTemporal } from './temporal';
 
 // globalDate is to be used for JavaScript's global 'Date' object to avoid name clashing with the 'Date' constant below
 const globalDate = global.Date;
@@ -19,6 +19,11 @@ const Date: DataType = {
   },
 
   writeValue(buffer, parameter, options) {
+    if (options.useTemporal) {
+      writeTemporal(buffer, parameter, 'Date');
+      return;
+    }
+
     const value = parameter.value as globalThis.Date | null;
     if (value == null) {
       buffer.writeUInt8(0x00);
