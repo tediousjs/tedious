@@ -42,6 +42,7 @@
     "provenance": true
   },
   "release": {
+    "preset": "conventionalcommits",
     "branches": [
       "+([0-9])?(.{+([0-9]),x}).x",
       {
@@ -88,6 +89,7 @@
     "async": "^3.2.6",
     "babel-plugin-istanbul": "^8.0.0",
     "chai": "^4.5.0",
+    "conventional-changelog-conventionalcommits": "^9.3.1",
     "eslint": "^9.39.1",
     "mitm": "^1.7.3",
     "mocha": "^12.0.3",
