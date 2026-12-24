@@ -107,6 +107,7 @@ _Tedious_ is simply derived from a fast, slightly garbled, pronunciation of the 
 <a name="contributing"></a>
 ## Contributing
 We welcome contributions from the community. Feel free to check out the code and submit pull requests.
+See the [contributing guide](CONTRIBUTING.md) to get started.
 
 ## Security
 Please report security vulnerabilities privately. See our [security policy](SECURITY.md) for reporting instructions.
