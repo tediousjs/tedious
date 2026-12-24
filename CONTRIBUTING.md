@@ -59,8 +59,18 @@ These steps are for maintainers.
    git push origin beta
    ```
 
-3. **Release.** Once `beta` is up to date and ready, open a pull request from `beta` to `master` and merge it with a **merge commit**. Do not squash it: semantic-release needs the individual commits to write the release notes. Merge commits have to be allowed in the repository settings for this step.
+3. **Release.** Once `beta` is up to date and ready, open a pull request from `beta` to `master` and wait for its checks to pass. Then have a repository admin merge it from the command line:
 
-The merge publishes the new major version to `next`, and it moves to `latest` like any other release.
+   ```sh
+   git fetch origin
+   git switch master
+   git merge --ff-only origin/master
+   git merge --no-ff origin/beta
+   git push origin master
+   ```
+
+   GitHub marks the pull request as merged after the push. Do not use its merge button: the repository only allows squash merges, and squashing would turn the whole release into a single changelog entry. With a merge commit, semantic-release sees the commit of each pull request that was merged into `beta`.
+
+The push publishes the new major version to `next`, and it moves to `latest` like any other release.
 
 If a breaking change is merged into `master` by mistake, it is released as a major version on `next` right away.
