@@ -1,8 +1,10 @@
 import { assert } from 'chai';
+import * as sinon from 'sinon';
 
 import RpcRequestPayload from '../../src/rpcrequest-payload';
 import { typeByName as TYPES, type DataType, type Parameter, type ParameterData, resolveParameter } from '../../src/data-type';
-import { type InternalConnectionOptions } from '../../src/connection';
+import Connection, { type InternalConnectionOptions } from '../../src/connection';
+import Request from '../../src/request';
 import { Collation } from '../../src/collation';
 import WritableTrackingBuffer from '../../src/tracking-buffer/writable-tracking-buffer';
 import { writeToTrackingBuffer } from '../../src/all-headers';
@@ -250,4 +252,230 @@ describe('RpcRequestPayload', function() {
     assert.strictEqual(columnError.message, "TVP column 'v' has invalid data at row index 0");
     assert.instanceOf(columnError.cause, TypeError);
   });
+});
+
+describe('TVP prepared parameter compatibility', function() {
+  it('prepares non-temporal TVP declarations without validating ignored values', async function() {
+    const connection = new Connection({ server: 'unused', options: {} });
+    const send = sinon.stub(connection, 'makeRequest');
+    try {
+      for (const value of [
+        { name: 'IntTable', schema: 'dbo' },
+        { name: 'IntTable', schema: 'dbo', columns: 42, rows: [] },
+        { name: 'IntTable', schema: 'dbo', columns: [null, {}, { type: null }, { type: {} }, { type: { name: 42 } }], rows: [] },
+        { name: 'IntTable', schema: 'dbo', columns: [{ name: 'id', type: TYPES.Int }], rows: 42 }
+      ]) {
+        send.resetHistory();
+        const callback = sinon.spy();
+        const errors = sinon.spy();
+        const request = new Request('SELECT * FROM @items', callback);
+        request.on('error', errors);
+        request.addParameter('items', TYPES.TVP, value);
+
+        connection.prepare(request);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        assert.isFalse(errors.called);
+        assert.isFalse(callback.called);
+        assert.isTrue(send.calledOnce);
+        const payload = send.firstCall.args[2];
+        assert.instanceOf(payload, RpcRequestPayload);
+        assert.strictEqual((payload as RpcRequestPayload).parameters.find((parameter) => parameter.name === 'params')!.data.value, '@items dbo.IntTable readonly');
+        assert.strictEqual(request.parameters[0].value, value);
+      }
+    } finally {
+      connection.close();
+    }
+  });
+
+  it('prepares temporal TVP declarations without validating ignored rows when useTemporal is enabled', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.stub(connection, 'makeRequest');
+    try {
+      let pulled = false;
+      for (const rows of [undefined, 42, [[new Date()]], { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } }]) {
+        send.resetHistory();
+        const value = { name: 'TimeTable', schema: 'dbo', columns: [{ name: 't', type: TYPES.Time }], rows };
+        const callback = sinon.spy();
+        const request = new Request('SELECT * FROM @items', callback);
+        request.addParameter('items', TYPES.TVP, value);
+
+        connection.prepare(request);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        assert.isFalse(callback.called);
+        assert.isTrue(send.calledOnce);
+        const payload = send.firstCall.args[2] as RpcRequestPayload;
+        assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@items dbo.TimeTable readonly');
+        assert.strictEqual(request.parameters[0].value, value);
+      }
+      assert.isFalse(pulled);
+    } finally {
+      connection.close();
+    }
+  });
+
+  it('validates inherited temporal TVP columns at prepare without reading a rows getter', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.stub(connection, 'makeRequest');
+    const columns = [{ name: 't', type: TYPES.Time, scale: 3 }];
+    class TimeTable {
+      name = 'TimeTable';
+      get columns() { return columns; }
+    }
+    const value = new TimeTable();
+    const readRows = sinon.stub().throws(new Error('rows must not be read at prepare'));
+    Object.defineProperty(value, 'rows', { enumerable: true, get: readRows });
+    try {
+      const callback = sinon.spy();
+      const request = new Request('SELECT * FROM @items', callback);
+      request.addParameter('items', TYPES.TVP, value);
+      connection.prepare(request);
+
+      assert.isTrue(send.calledOnce);
+      const payload = send.firstCall.args[2] as RpcRequestPayload;
+      assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@items TimeTable readonly');
+
+      columns[0].scale = 8;
+      const invalidRequest = new Request('SELECT * FROM @items', callback);
+      invalidRequest.addParameter('items', TYPES.TVP, value);
+      connection.prepare(invalidRequest);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.isTrue(send.calledOnce);
+      assert.isTrue(callback.calledOnce);
+      assert.instanceOf(callback.firstCall.args[0], InputError);
+      assert.instanceOf(callback.firstCall.args[0].cause, RangeError);
+      assert.isFalse(readRows.called);
+    } finally {
+      connection.close();
+    }
+  });
+
+  it('prepares non-temporal TVP declarations without resolving ignored rows when useTemporal is enabled', async function() {
+    const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+    const send = sinon.stub(connection, 'makeRequest');
+    try {
+      const value = { name: 'IntTable', schema: 'dbo', columns: [{ name: 'id', type: TYPES.Int }], rows: 42 };
+      const callback = sinon.spy();
+      const request = new Request('SELECT * FROM @items', callback);
+      request.addParameter('items', TYPES.TVP, value);
+
+      connection.prepare(request);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.isFalse(callback.called);
+      assert.isTrue(send.calledOnce);
+      const payload = send.firstCall.args[2] as RpcRequestPayload;
+      assert.strictEqual(payload.parameters.find((parameter) => parameter.name === 'params')!.data.value, '@items dbo.IntTable readonly');
+      assert.strictEqual(request.parameters[0].value, value);
+    } finally {
+      connection.close();
+    }
+  });
+
+  it('executes a non-temporal TVP with the supplied rows rather than the prepare value', async function() {
+    const connection = new Connection({ server: 'unused', options: {} });
+    const send = sinon.stub(connection, 'makeRequest');
+    try {
+      const request = new Request('SELECT * FROM @items', () => {});
+      const value = { name: 'IntTable', columns: [{ name: 'id', type: TYPES.Int }], rows: 42 };
+      request.addParameter('items', TYPES.TVP, value);
+      request.handle = 1;
+      const table = { ...value, rows: [[7], [8]] };
+
+      connection.execute(request, { items: table });
+
+      assert.isTrue(send.calledOnce);
+      const payload = send.firstCall.args[2];
+      assert.instanceOf(payload, RpcRequestPayload);
+      assert.strictEqual((payload as RpcRequestPayload).parameters.find((parameter) => parameter.name === 'items')!.data.value, table);
+      assert.isAbove((await collect(payload as RpcRequestPayload)).length, 0);
+      assert.strictEqual(request.parameters[0].value, value);
+    } finally {
+      connection.close();
+    }
+  });
+
+  it('delivers an invalid non-temporal TVP execute value as the original asynchronous TypeError', async function() {
+    const connection = new Connection({ server: 'unused', options: {} });
+    const send = sinon.stub(connection, 'makeRequest');
+    try {
+      for (const value of [
+        { name: 'IntTable' },
+        { name: 'IntTable', columns: 42, rows: [] },
+        { name: 'IntTable', columns: [{ name: 'id', type: TYPES.Int }], rows: 42 }
+      ]) {
+        const callback = sinon.spy();
+        const errors = sinon.spy();
+        const completed = sinon.spy();
+        const request = new Request('SELECT * FROM @items', callback);
+        request.on('error', errors);
+        request.on('requestCompleted', completed);
+        request.addParameter('items', TYPES.TVP, { name: 'IntTable' });
+        request.handle = 1;
+
+        connection.execute(request, { items: value });
+        assert.isFalse(callback.called);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        assert.isTrue(callback.calledOnce);
+        const error = callback.firstCall.args[0];
+        assert.instanceOf(error, TypeError);
+        assert.strictEqual(error.constructor, TypeError);
+        assert.strictEqual(error.message, 'Invalid table.');
+        assert.strictEqual(request.error, error);
+        assert.isFalse(errors.called);
+        assert.isTrue(completed.calledOnce);
+        assert.isFalse(send.called);
+      }
+    } finally {
+      connection.close();
+    }
+  });
+
+  for (const method of ['prepare', 'execute'] as const) {
+    it(`rejects invalid temporal TVP column scales before ${method} dispatch or row consumption when useTemporal is enabled`, async function() {
+      const connection = new Connection({ server: 'unused', options: { useTemporal: true } });
+      const send = sinon.stub(connection, 'makeRequest');
+      try {
+        for (const type of [TYPES.Time, TYPES.DateTime2, TYPES.DateTimeOffset]) {
+          let pulled = false;
+          const value = {
+            name: 'TemporalTable',
+            columns: [{ name: 'd', type, scale: 8 }],
+            rows: { async *[Symbol.asyncIterator]() { pulled = true; yield [null]; } }
+          };
+          const callback = sinon.spy();
+          const errors = sinon.spy();
+          const request = new Request('SELECT * FROM @items', callback);
+          request.on('error', errors);
+          request.addParameter('items', TYPES.TVP, value);
+          request.handle = 1;
+
+          if (method === 'prepare') {
+            connection.prepare(request);
+          } else {
+            connection.execute(request, { items: value });
+          }
+          assert.isFalse(callback.called);
+          assert.isFalse(errors.called);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+
+          assert.isTrue(callback.calledOnce, type.name);
+          assert.isFalse(errors.called, type.name);
+          const error = callback.firstCall.args[0];
+          assert.instanceOf(error, InputError);
+          assert.include(error.message, "'items'");
+          assert.instanceOf(error.cause, RangeError);
+          assert.include(error.cause.message, 'scale');
+          assert.isFalse(send.called);
+          assert.isFalse(pulled);
+          assert.isUndefined(request.connection);
+        }
+      } finally {
+        connection.close();
+      }
+    });
+  }
 });
