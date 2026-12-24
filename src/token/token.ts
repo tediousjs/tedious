@@ -387,12 +387,15 @@ export class FeatureExtAckToken extends Token {
    * undefined when VECTORSUPPORT not included in token. */
   declare vectorSupport: Buffer | undefined;
 
-  constructor(fedAuth: Buffer | undefined, utf8Support: boolean | undefined, vectorSupport?: Buffer | undefined) {
+  declare userAgent: Buffer | undefined;
+
+  constructor(fedAuth: Buffer | undefined, utf8Support: boolean | undefined, vectorSupport?: Buffer | undefined, userAgent?: Buffer) {
     super('FEATUREEXTACK', 'onFeatureExtAck');
 
     this.fedAuth = fedAuth;
     this.utf8Support = utf8Support;
     this.vectorSupport = vectorSupport;
+    this.userAgent = userAgent;
   }
 }
 
