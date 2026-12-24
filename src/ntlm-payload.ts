@@ -1,6 +1,5 @@
 import WritableTrackingBuffer from './tracking-buffer/writable-tracking-buffer';
 import * as crypto from 'crypto';
-import JSBI from 'jsbi';
 import md4 from 'js-md4';
 
 interface Options {
@@ -14,7 +13,7 @@ interface Options {
 }
 
 class NTLMResponsePayload {
-  data: Buffer;
+  declare data: Buffer;
 
   constructor(loginData: Options) {
     this.data = this.createResponse(loginData);
@@ -34,9 +33,7 @@ class NTLMResponsePayload {
     const ntlmData = challenge.ntlmpacket;
     const server_data = ntlmData.target;
     const server_nonce = ntlmData.nonce;
-    const bufferLength = 64 + (domain.length * 2) + (username.length * 2) + lmv2len + ntlmv2len + 8 + 8 + 8 + 4 + server_data.length + 4;
-    const data = new WritableTrackingBuffer(bufferLength);
-    data.position = 0;
+    const data = new WritableTrackingBuffer();
     data.writeString('NTLMSSP\u0000', 'utf8');
     data.writeUInt32LE(0x03);
     const baseIdx = 64;
@@ -67,17 +64,17 @@ class NTLMResponsePayload {
     data.writeString(domain, 'ucs2');
     data.writeString(username, 'ucs2');
     const lmv2Data = this.lmv2Response(domain, username, password, server_nonce, client_nonce);
-    data.copyFrom(lmv2Data);
+    data.writeBuffer(lmv2Data);
     const genTime = new Date().getTime();
     const ntlmDataBuffer = this.ntlmv2Response(domain, username, password, server_nonce, server_data, client_nonce, genTime);
-    data.copyFrom(ntlmDataBuffer);
+    data.writeBuffer(ntlmDataBuffer);
     data.writeUInt32LE(0x0101);
     data.writeUInt32LE(0x0000);
     const timestamp = this.createTimestamp(genTime);
-    data.copyFrom(timestamp);
-    data.copyFrom(client_nonce);
+    data.writeBuffer(timestamp);
+    data.writeBuffer(client_nonce);
     data.writeUInt32LE(0x0000);
-    data.copyFrom(server_data);
+    data.writeBuffer(server_data);
     data.writeUInt32LE(0x0000);
     return data.data;
   }
@@ -109,10 +106,10 @@ class NTLMResponsePayload {
   }
 
   createTimestamp(time: number) {
-    const tenthsOfAMicrosecond = JSBI.multiply(JSBI.add(JSBI.BigInt(time), JSBI.BigInt(11644473600)), JSBI.BigInt(10000000));
+    const tenthsOfAMicrosecond = (BigInt(time) + BigInt(11644473600)) * BigInt(10000000);
 
-    const lo = JSBI.toNumber(JSBI.bitwiseAnd(tenthsOfAMicrosecond, JSBI.BigInt(0xffffffff)));
-    const hi = JSBI.toNumber(JSBI.bitwiseAnd(JSBI.signedRightShift(tenthsOfAMicrosecond, JSBI.BigInt(32)), JSBI.BigInt(0xffffffff)));
+    const lo = Number(tenthsOfAMicrosecond & BigInt(0xffffffff));
+    const hi = Number((tenthsOfAMicrosecond >> BigInt(32)) & BigInt(0xffffffff));
 
     const result = Buffer.alloc(8);
     result.writeUInt32LE(lo, 0);

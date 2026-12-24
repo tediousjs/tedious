@@ -1,4 +1,4 @@
-import { DataType } from '../data-type';
+import { type DataType } from '../data-type';
 
 const XML: DataType = {
   id: 0xF1,
@@ -9,15 +9,11 @@ const XML: DataType = {
     throw new Error('not implemented');
   },
 
-  generateTypeInfo() {
+  writeTypeInfo() {
     throw new Error('not implemented');
   },
 
-  generateParameterLength() {
-    throw new Error('not implemented');
-  },
-
-  generateParameterData() {
+  writeValue() {
     throw new Error('not implemented');
   },
 

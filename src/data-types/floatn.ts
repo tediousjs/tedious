@@ -1,4 +1,4 @@
-import { DataType } from '../data-type';
+import { type DataType } from '../data-type';
 
 const FloatN: DataType = {
   id: 0x6D,
@@ -9,15 +9,11 @@ const FloatN: DataType = {
     throw new Error('not implemented');
   },
 
-  generateTypeInfo() {
+  writeTypeInfo() {
     throw new Error('not implemented');
   },
 
-  generateParameterLength() {
-    throw new Error('not implemented');
-  },
-
-  generateParameterData() {
+  writeValue() {
     throw new Error('not implemented');
   },
 

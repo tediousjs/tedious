@@ -1,4 +1,5 @@
-import Parser, { ParserOptions } from './stream-parser';
+import { NotEnoughDataError, readUInt32LE, readUInt8, Result } from './helpers';
+import { type ParserOptions } from './stream-parser';
 
 import { FeatureExtAckToken } from './token';
 
@@ -9,36 +10,48 @@ const FEATURE_ID = {
   GLOBALTRANSACTIONS: 0x05,
   AZURESQLSUPPORT: 0x08,
   UTF8_SUPPORT: 0x0A,
+  VECTOR_SUPPORT: 0x0E,
   TERMINATOR: 0xFF
 };
 
-function featureExtAckParser(parser: Parser, _options: ParserOptions, callback: (token: FeatureExtAckToken) => void) {
+function featureExtAckParser(buf: Buffer, offset: number, _options: ParserOptions): Result<FeatureExtAckToken> {
   let fedAuth: Buffer | undefined;
   let utf8Support: boolean | undefined;
+  let vectorSupport: Buffer | undefined;
 
-  function next() {
-    parser.readUInt8((featureId) => {
-      if (featureId === FEATURE_ID.TERMINATOR) {
-        return callback(new FeatureExtAckToken(fedAuth, utf8Support));
-      }
+  while (true) {
+    let featureId;
+    ({ value: featureId, offset } = readUInt8(buf, offset));
 
-      parser.readUInt32LE((featureAckDataLen) => {
-        parser.readBuffer(featureAckDataLen, (featureData) => {
-          switch (featureId) {
-            case FEATURE_ID.FEDAUTH:
-              fedAuth = featureData;
-              break;
-            case FEATURE_ID.UTF8_SUPPORT:
-              utf8Support = !!featureData[0];
-              break;
-          }
-          next();
-        });
-      });
-    });
+    if (featureId === FEATURE_ID.TERMINATOR) {
+      return new Result(new FeatureExtAckToken(fedAuth, utf8Support, vectorSupport), offset);
+    }
+
+    let featureAckDataLen;
+    ({ value: featureAckDataLen, offset } = readUInt32LE(buf, offset));
+
+    if (buf.length < offset + featureAckDataLen) {
+      throw new NotEnoughDataError(offset + featureAckDataLen);
+    }
+
+    const featureData = buf.slice(offset, offset + featureAckDataLen);
+    offset += featureAckDataLen;
+
+    switch (featureId) {
+      case FEATURE_ID.FEDAUTH:
+        fedAuth = featureData;
+        break;
+      case FEATURE_ID.UTF8_SUPPORT:
+        utf8Support = !!featureData[0];
+        break;
+      case FEATURE_ID.VECTOR_SUPPORT:
+        // The single data byte is the VECTORSUPPORT version chosen by the
+        // server. Whether it is one the client requested is decided by the
+        // Login7TokenHandler.
+        vectorSupport = featureData;
+        break;
+    }
   }
-
-  next();
 }
 
 export default featureExtAckParser;

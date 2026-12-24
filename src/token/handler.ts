@@ -1,10 +1,11 @@
 import Connection from '../connection';
 import Request from '../request';
 import { ConnectionError, RequestError } from '../errors';
-import { ColumnMetadata } from './colmetadata-token-parser';
+import { type ColumnMetadata } from './colmetadata-token-parser';
 import {
   BeginTransactionEnvChangeToken,
   CharsetEnvChangeToken,
+  ColInfoToken,
   CollationChangeToken,
   ColMetadataToken,
   CommitTransactionEnvChangeToken,
@@ -29,17 +30,57 @@ import {
   RoutingEnvChangeToken,
   RowToken,
   SSPIToken,
+  TabNameToken,
   Token
 } from './token';
 import BulkLoad from '../bulk-load';
-
-import AggregateError from 'es-aggregate-error';
 
 export class UnexpectedTokenError extends Error {
   constructor(handler: TokenHandler, token: Token) {
     super('Unexpected token `' + token.name + '` in `' + handler.constructor.name + '`');
   }
 }
+
+/**
+ * Emits a warning (once per process) when a connection is established
+ * using TDS 7.1.
+ *
+ * @private
+ */
+export const tds71DeprecationWarning = {
+  emitted: false,
+
+  emit() {
+    if (this.emitted) {
+      return;
+    }
+    this.emitted = true;
+
+    process.emitWarning(
+      'Support for TDS 7.1 (used by SQL Server 2000) is deprecated and will be removed in a future version of `tedious`.',
+      { type: 'DeprecationWarning', code: 'TEDIOUS_DEP_TDS71' }
+    );
+  }
+};
+
+/**
+ * @private
+ */
+export const azureActiveDirectoryPasswordDeprecationWarning = {
+  emitted: false,
+
+  emit() {
+    if (this.emitted) {
+      return;
+    }
+    this.emitted = true;
+
+    process.emitWarning(
+      'Support for `azure-active-directory-password` authentication is deprecated and will be removed in a future version of `tedious`. Use `token-credential` authentication with a suitable credential instead.',
+      { type: 'DeprecationWarning', code: 'TEDIOUS_DEP_AAD_PASSWORD' }
+    );
+  }
+};
 
 export class TokenHandler {
   onInfoMessage(token: InfoMessageToken) {
@@ -110,6 +151,14 @@ export class TokenHandler {
     throw new UnexpectedTokenError(this, token);
   }
 
+  onTabName(token: TabNameToken) {
+    throw new UnexpectedTokenError(this, token);
+  }
+
+  onColInfo(token: ColInfoToken) {
+    throw new UnexpectedTokenError(this, token);
+  }
+
   onOrder(token: OrderToken) {
     throw new UnexpectedTokenError(this, token);
   }
@@ -148,7 +197,7 @@ export class TokenHandler {
  * that sets up different connection settings.
  */
 export class InitialSqlTokenHandler extends TokenHandler {
-  connection: Connection;
+  declare connection: Connection;
 
   constructor(connection: Connection) {
     super();
@@ -245,17 +294,20 @@ export class InitialSqlTokenHandler extends TokenHandler {
  * A handler for tokens received in the response message to a Login7 message.
  */
 export class Login7TokenHandler extends TokenHandler {
-  connection: Connection;
+  declare connection: Connection;
 
-  fedAuthInfoToken: FedAuthInfoToken | undefined;
-  routingData: { server: string, port: number } | undefined;
+  declare fedAuthInfoToken: FedAuthInfoToken | undefined;
+  declare routingData: { server: string, port: number, instance: string } | undefined;
 
-  loginAckReceived = false;
+  declare loginAckReceived: boolean;
+
+  declare loginError: ConnectionError | undefined;
 
   constructor(connection: Connection) {
     super();
-
+    this.loginAckReceived = false;
     this.connection = connection;
+    this.loginError = undefined;
   }
 
   onInfoMessage(token: InfoMessageToken) {
@@ -272,7 +324,7 @@ export class Login7TokenHandler extends TokenHandler {
       error.isTransient = true;
     }
 
-    this.connection.loginError = error;
+    this.loginError = error;
   }
 
   onSSPI(token: SSPIToken) {
@@ -284,6 +336,10 @@ export class Login7TokenHandler extends TokenHandler {
 
   onDatabaseChange(token: DatabaseEnvChangeToken) {
     this.connection.emit('databaseChange', token.newValue);
+  }
+
+  onDatabaseMirroringPartner(token: DatabaseMirroringPartnerEnvChangeToken) {
+    this.connection.emit('databaseMirroringPartner', token.newValue);
   }
 
   onLanguageChange(token: LanguageEnvChangeToken) {
@@ -305,44 +361,65 @@ export class Login7TokenHandler extends TokenHandler {
   onFeatureExtAck(token: FeatureExtAckToken) {
     const { authentication } = this.connection.config;
 
+    if (token.vectorSupport !== undefined) {
+      const version = token.vectorSupport.length === 1 ? token.vectorSupport[0] : 0;
+
+      if (version >= 1 && version <= this.connection.loginVectorSupportVersion) {
+        this.connection.vectorSupportVersion = version;
+      } else {
+        // The server acknowledged vector support that was not requested, or
+        // a version this client did not offer: values it would send in that
+        // version's format can not be parsed safely.
+        this.loginError = new ConnectionError('Received invalid vector support acknowledgement', 'EVECTORSUPPORT');
+        // FEATUREEXTACK follows LOGINACK, and the login is only failed with
+        // `loginError` if no LOGINACK was received.
+        this.loginAckReceived = false;
+        return;
+      }
+    }
+
     if (authentication.type === 'azure-active-directory-password' || authentication.type === 'azure-active-directory-access-token' || authentication.type === 'azure-active-directory-msi-vm' || authentication.type === 'azure-active-directory-msi-app-service' || authentication.type === 'azure-active-directory-service-principal-secret' || authentication.type === 'azure-active-directory-default') {
       if (token.fedAuth === undefined) {
-        this.connection.loginError = new ConnectionError('Did not receive Active Directory authentication acknowledgement');
+        this.loginError = new ConnectionError('Did not receive Active Directory authentication acknowledgement');
       } else if (token.fedAuth.length !== 0) {
-        this.connection.loginError = new ConnectionError(`Active Directory authentication acknowledgment for ${authentication.type} authentication method includes extra data`);
+        this.loginError = new ConnectionError(`Active Directory authentication acknowledgment for ${authentication.type} authentication method includes extra data`);
       }
-    } else if (token.fedAuth === undefined && token.utf8Support === undefined) {
-      this.connection.loginError = new ConnectionError('Received acknowledgement for unknown feature');
+    } else if (token.fedAuth === undefined && token.utf8Support === undefined && token.vectorSupport === undefined) {
+      this.loginError = new ConnectionError('Received acknowledgement for unknown feature');
     } else if (token.fedAuth) {
-      this.connection.loginError = new ConnectionError('Did not request Active Directory authentication, but received the acknowledgment');
+      this.loginError = new ConnectionError('Did not request Active Directory authentication, but received the acknowledgment');
     }
   }
 
   onLoginAck(token: LoginAckToken) {
     if (!token.tdsVersion) {
       // unsupported TDS version
-      this.connection.loginError = new ConnectionError('Server responded with unknown TDS version.', 'ETDS');
+      this.loginError = new ConnectionError('Server responded with unknown TDS version.', 'ETDS');
       return;
     }
 
     if (!token.interface) {
       // unsupported interface
-      this.connection.loginError = new ConnectionError('Server responded with unsupported interface.', 'EINTERFACENOTSUPP');
+      this.loginError = new ConnectionError('Server responded with unsupported interface.', 'EINTERFACENOTSUPP');
       return;
     }
 
     // use negotiated version
     this.connection.config.options.tdsVersion = token.tdsVersion;
 
+    if (token.tdsVersion < '7_2') {
+      tds71DeprecationWarning.emit();
+    }
+
     this.loginAckReceived = true;
   }
 
   onRoutingChange(token: RoutingEnvChangeToken) {
-    // Removes instance name attached to the redirect url. E.g., redirect.db.net\instance1 --> redirect.db.net
-    const [ server ] = token.newValue.server.split('\\');
+    // Splits instance name attached to the redirect url. E.g., redirect.db.net\instance1 --> [redirect.db.net, instance1]
+    const [ server, instance ] = token.newValue.server.split('\\');
 
     this.routingData = {
-      server, port: token.newValue.port
+      server, port: token.newValue.port, instance
     };
   }
 
@@ -357,10 +434,6 @@ export class Login7TokenHandler extends TokenHandler {
   onPacketSizeChange(token: PacketSizeEnvChangeToken) {
     this.connection.messageIo.packetSize(token.newValue);
   }
-
-  onDatabaseMirroringPartner(token: DatabaseMirroringPartnerEnvChangeToken) {
-    // Do nothing
-  }
 }
 
 /**
@@ -368,9 +441,9 @@ export class Login7TokenHandler extends TokenHandler {
  * a SQL Batch Request, a Bulk Load BCP Request or a Transaction Manager Request.
  */
 export class RequestTokenHandler extends TokenHandler {
-  connection: Connection;
-  request: Request | BulkLoad;
-  errors: RequestError[];
+  declare connection: Connection;
+  declare request: Request | BulkLoad;
+  declare errors: RequestError[];
 
   constructor(connection: Connection, request: Request | BulkLoad) {
     super();
@@ -460,6 +533,18 @@ export class RequestTokenHandler extends TokenHandler {
     }
   }
 
+  onTabName(token: TabNameToken) {
+    if (!this.request.canceled) {
+      this.request.emit('tabName', token.tableNames);
+    }
+  }
+
+  onColInfo(token: ColInfoToken) {
+    if (!this.request.canceled) {
+      this.request.emit('colInfo', token.columns);
+    }
+  }
+
   onOrder(token: OrderToken) {
     if (!this.request.canceled) {
       this.request.emit('order', token.orderColumns);
@@ -489,6 +574,15 @@ export class RequestTokenHandler extends TokenHandler {
 
   onReturnValue(token: ReturnValueToken) {
     if (!this.request.canceled) {
+      // The response to `sp_prepare` returns the prepared statement's handle.
+      if (this.request instanceof Request && this.request.preparing) {
+        if (token.paramName === 'handle') {
+          this.request.handle = token.value as number;
+        } else {
+          this.request.error = new RequestError(`Tedious > Unexpected output parameter ${token.paramName} from sp_prepare`);
+        }
+      }
+
       this.request.emit('returnValue', token.paramName, token.value, token.metadata);
     }
   }
@@ -559,13 +653,13 @@ export class RequestTokenHandler extends TokenHandler {
  * that the attention message was received by the server.
  */
 export class AttentionTokenHandler extends TokenHandler {
-  connection: Connection;
-  request: Request | BulkLoad;
+  declare connection: Connection;
+  declare request: Request | BulkLoad;
 
   /**
    * Returns whether an attention acknowledgement was received.
    */
-  attentionReceived: boolean;
+  declare attentionReceived: boolean;
 
   constructor(connection: Connection, request: Request | BulkLoad) {
     super();

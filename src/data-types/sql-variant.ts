@@ -1,4 +1,4 @@
-import { DataType } from '../data-type';
+import { type DataType } from '../data-type';
 
 const Variant: DataType = {
   id: 0x62,
@@ -9,15 +9,11 @@ const Variant: DataType = {
     return 'sql_variant';
   },
 
-  generateTypeInfo() {
+  writeTypeInfo() {
     throw new Error('not implemented');
   },
 
-  generateParameterLength() {
-    throw new Error('not implemented');
-  },
-
-  generateParameterData() {
+  writeValue() {
     throw new Error('not implemented');
   },
 

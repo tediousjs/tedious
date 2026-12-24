@@ -1,4 +1,4 @@
-import { DataType } from '../data-type';
+import { type DataType } from '../data-type';
 
 const Null: DataType = {
   id: 0x1F,
@@ -9,15 +9,11 @@ const Null: DataType = {
     throw new Error('not implemented');
   },
 
-  generateTypeInfo() {
+  writeTypeInfo() {
     throw new Error('not implemented');
   },
 
-  generateParameterLength() {
-    throw new Error('not implemented');
-  },
-
-  generateParameterData() {
+  writeValue() {
     throw new Error('not implemented');
   },
 

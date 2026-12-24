@@ -1,8 +1,10 @@
-import { sprintf } from 'sprintf-js';
+import { ConnectionError } from './errors';
+import { formatHex } from './format-hex';
 
 import WritableTrackingBuffer from './tracking-buffer/writable-tracking-buffer';
+import { randomBytes } from 'crypto';
 
-const optionBufferSize = 20;
+const traceIdSize = 36;
 
 const TOKEN = {
   VERSION: 0x00,
@@ -10,6 +12,7 @@ const TOKEN = {
   INSTOPT: 0x02,
   THREADID: 0x03,
   MARS: 0x04,
+  TRACEID: 0x05,
   FEDAUTHREQUIRED: 0x06,
   TERMINATOR: 0xFF
 };
@@ -51,36 +54,37 @@ interface Options {
 }
 
 /*
-  s2.2.6.4
+  s2.2.6.5
  */
 class PreloginPayload {
-  data!: Buffer;
-  options: Options;
+  declare data: Buffer;
+  declare options: Options;
 
-  version!: {
+  declare version: {
     major: number;
     minor: number;
     build: number;
     subbuild: number;
   };
 
-  encryption!: number;
-  encryptionString!: string;
+  declare encryption: number | undefined;
+  declare encryptionString: string | undefined;
 
-  instance!: number;
+  declare instance: number;
 
-  threadId!: number;
+  declare threadId: number;
 
-  mars!: number;
-  marsString!: string;
-  fedAuthRequired!: number;
+  declare mars: number;
+  declare marsString: string;
+  declare traceId: Buffer;
+  declare fedAuthRequired: number;
 
   constructor(bufferOrOptions: Buffer | Options = { encrypt: false, version: { major: 0, minor: 0, build: 0, subbuild: 0 } }) {
     if (bufferOrOptions instanceof Buffer) {
       this.data = bufferOrOptions;
       this.options = { encrypt: false, version: { major: 0, minor: 0, build: 0, subbuild: 0 } };
     } else {
-      this.options = bufferOrOptions;
+      this.options = bufferOrOptions as Options;
       this.createOptions();
     }
     this.extractOptions();
@@ -93,6 +97,7 @@ class PreloginPayload {
       this.createInstanceOption(),
       this.createThreadIdOption(),
       this.createMarsOption(),
+      this.createTraceIdOption(),
       this.createFedAuthOption()
     ];
 
@@ -120,7 +125,7 @@ class PreloginPayload {
   }
 
   createVersionOption() {
-    const buffer = new WritableTrackingBuffer(optionBufferSize);
+    const buffer = new WritableTrackingBuffer();
     buffer.writeUInt8(this.options.version.major);
     buffer.writeUInt8(this.options.version.minor);
     buffer.writeUInt16BE(this.options.version.build);
@@ -132,7 +137,7 @@ class PreloginPayload {
   }
 
   createEncryptionOption() {
-    const buffer = new WritableTrackingBuffer(optionBufferSize);
+    const buffer = new WritableTrackingBuffer();
     if (this.options.encrypt) {
       buffer.writeUInt8(ENCRYPT.ON);
     } else {
@@ -145,7 +150,7 @@ class PreloginPayload {
   }
 
   createInstanceOption() {
-    const buffer = new WritableTrackingBuffer(optionBufferSize);
+    const buffer = new WritableTrackingBuffer();
     buffer.writeUInt8(0x00);
     return {
       token: TOKEN.INSTOPT,
@@ -154,7 +159,7 @@ class PreloginPayload {
   }
 
   createThreadIdOption() {
-    const buffer = new WritableTrackingBuffer(optionBufferSize);
+    const buffer = new WritableTrackingBuffer();
     buffer.writeUInt32BE(0x00);
     return {
       token: TOKEN.THREADID,
@@ -163,7 +168,7 @@ class PreloginPayload {
   }
 
   createMarsOption() {
-    const buffer = new WritableTrackingBuffer(optionBufferSize);
+    const buffer = new WritableTrackingBuffer();
     buffer.writeUInt8(MARS.OFF);
     return {
       token: TOKEN.MARS,
@@ -171,8 +176,19 @@ class PreloginPayload {
     };
   }
 
+  createTraceIdOption() {
+    const buffer = new WritableTrackingBuffer();
+    // Generate a random series of bytes to use as the TraceID.
+    // Used for debugging purposes.
+    buffer.writeBuffer(randomBytes(traceIdSize));
+    return {
+      token: TOKEN.TRACEID,
+      data: buffer.data
+    };
+  }
+
   createFedAuthOption() {
-    const buffer = new WritableTrackingBuffer(optionBufferSize);
+    const buffer = new WritableTrackingBuffer();
     buffer.writeUInt8(0x01);
     return {
       token: TOKEN.FEDAUTHREQUIRED,
@@ -182,6 +198,7 @@ class PreloginPayload {
 
   extractOptions() {
     let offset = 0;
+    let encryptionOffset: number | undefined;
     while (this.data[offset] !== TOKEN.TERMINATOR) {
       let dataOffset = this.data.readUInt16BE(offset + 1);
       const dataLength = this.data.readUInt16BE(offset + 3);
@@ -190,6 +207,13 @@ class PreloginPayload {
           this.extractVersion(dataOffset);
           break;
         case TOKEN.ENCRYPTION:
+          if (encryptionOffset !== undefined) {
+            throw new ConnectionError('Duplicate ENCRYPTION option in PRELOGIN response', 'EENCRYPT');
+          }
+          if (dataLength !== 1 || dataOffset >= this.data.length) {
+            throw new ConnectionError('Malformed ENCRYPTION option in PRELOGIN response', 'EENCRYPT');
+          }
+          encryptionOffset = dataOffset;
           this.extractEncryption(dataOffset);
           break;
         case TOKEN.INSTOPT:
@@ -203,12 +227,18 @@ class PreloginPayload {
         case TOKEN.MARS:
           this.extractMars(dataOffset);
           break;
+        case TOKEN.TRACEID:
+          this.extractTraceId(dataOffset);
+          break;
         case TOKEN.FEDAUTHREQUIRED:
           this.extractFedAuth(dataOffset);
           break;
       }
       offset += 5;
       dataOffset += dataLength;
+    }
+    if (encryptionOffset !== undefined && encryptionOffset <= offset) {
+      throw new ConnectionError('Malformed ENCRYPTION option in PRELOGIN response', 'EENCRYPT');
     }
   }
 
@@ -239,21 +269,23 @@ class PreloginPayload {
     this.marsString = marsByValue[this.mars];
   }
 
+  extractTraceId(offset: number) {
+    this.traceId = this.data.subarray(offset, offset + traceIdSize);
+  }
+
   extractFedAuth(offset: number) {
     this.fedAuthRequired = this.data.readUInt8(offset);
   }
 
   toString(indent = '') {
-    return indent + 'PreLogin - ' + sprintf(
-      'version:%d.%d.%d.%d, encryption:0x%02X(%s), instopt:0x%02X, threadId:0x%08X, mars:0x%02X(%s)',
-      this.version.major, this.version.minor, this.version.build, this.version.subbuild,
-      this.encryption ? this.encryption : 0,
-      this.encryptionString ? this.encryptionString : '',
-      this.instance ? this.instance : 0,
-      this.threadId ? this.threadId : 0,
-      this.mars ? this.mars : 0,
-      this.marsString ? this.marsString : ''
-    );
+    const { major, minor, build, subbuild } = this.version;
+    return indent + 'PreLogin - ' +
+      `version:${major}.${minor}.${build}.${subbuild}, ` +
+      `encryption:0x${formatHex(this.encryption ? this.encryption : 0, 2)}(${this.encryptionString ? this.encryptionString : ''}), ` +
+      `instopt:0x${formatHex(this.instance ? this.instance : 0, 2)}, ` +
+      `threadId:0x${formatHex(this.threadId ? this.threadId : 0, 8)}, ` +
+      `mars:0x${formatHex(this.mars ? this.mars : 0, 2)}(${this.marsString ? this.marsString : ''}), ` +
+      `traceId:${this.traceId ? this.traceId.toString('hex') : ''}`;
   }
 }
 

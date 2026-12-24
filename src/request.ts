@@ -1,11 +1,13 @@
 import { EventEmitter } from 'events';
-import { Parameter, DataType } from './data-type';
+import { type Parameter, type DataType, type ResolvedParameter, resolveParameter } from './data-type';
+import { Vector, type VectorBaseType } from './data-types/vector';
 import { RequestError } from './errors';
 
-import Connection from './connection';
-import { Metadata } from './metadata-parser';
+import Connection, { type InternalConnectionOptions } from './connection';
+import { type Metadata } from './metadata-parser';
 import { SQLServerStatementColumnEncryptionSetting } from './always-encrypted/types';
-import { ColumnMetadata } from './token/colmetadata-token-parser';
+import { type ColumnMetadata } from './token/colmetadata-token-parser';
+import { type ColumnInfo } from './token/token';
 import { Collation } from './collation';
 
 /**
@@ -20,14 +22,14 @@ import { Collation } from './collation';
 type CompletionCallback =
   /**
    * @param error
-   *   If an error occured, an error object.
+   *   If an error occurred, an error object.
    *
    * @param rowCount
    *   The number of rows emitted as result of executing the SQL statement.
    *
    * @param rows
    *   Rows as a result of executing the SQL statement.
-   *   Will only be available if [[ConnectionOptions.rowCollectionOnRequestCompletion]] is `true`.
+   *   Will only be available if {@link ConnectionOptions.rowCollectionOnRequestCompletion} is `true`.
    */
   // TODO: Figure out how to type the `rows` parameter here.
   (error: Error | null | undefined, rowCount?: number, rows?: any) => void;
@@ -36,6 +38,22 @@ export interface ParameterOptions {
   output?: boolean;
   length?: number;
   precision?: number;
+
+  /**
+   * For Vector, the base type when there is no value to infer it from:
+   * `'float32'` (the default) or `'float16'`.
+   */
+  baseType?: VectorBaseType;
+
+  /**
+   * For Numeric and Decimal, the number of digits after the decimal point.
+   * Defaults to 0.
+   *
+   * For Time, DateTime2, and DateTimeOffset, the number of fractional-second
+   * digits, which SQL Server documentation calls the *fractional seconds
+   * precision* (the `n` in `datetime2(n)`). Defaults to 7 for non-null values
+   * and 0 for `null` values.
+   */
   scale?: number;
 }
 
@@ -46,7 +64,7 @@ interface RequestOptions {
 /**
  * ```js
  * const { Request } = require('tedious');
- * const request = new Request("select 42, 'hello world'", (err, rowCount) {
+ * const request = new Request("select 42, 'hello world'", (err, rowCount) => {
  *   // Request completion callback...
  * });
  * connection.execSql(request);
@@ -56,74 +74,87 @@ class Request extends EventEmitter {
   /**
    * @private
    */
-  sqlTextOrProcedure: string | undefined;
+  declare sqlTextOrProcedure: string | undefined;
   /**
    * @private
    */
-  parameters: Parameter[];
+  declare parameters: Parameter[];
   /**
    * @private
    */
-  parametersByName: { [key: string]: Parameter };
+  declare parametersByName: { [key: string]: Parameter };
+  /**
+   * The parameters as resolved by the last call to `validateParameters`.
+   *
+   * @private
+   */
+  declare resolvedParameters: ResolvedParameter[];
   /**
    * @private
    */
-  preparing: boolean;
+  declare preparing: boolean;
+  /**
+   * VECTOR declarations belonging to the pending and successful prepare.
+   *
+   * @private
+   */
+  declare preparingVectorParameters: Map<string, Pick<Parameter, 'length' | 'baseType'>> | undefined;
+  declare preparedVectorParameters: Map<string, Pick<Parameter, 'length' | 'baseType'>>;
   /**
    * @private
    */
-  canceled: boolean;
+  declare canceled: boolean;
   /**
    * @private
    */
-  paused: boolean;
+  declare paused: boolean;
   /**
    * @private
    */
-  userCallback: CompletionCallback;
+  declare userCallback: CompletionCallback;
   /**
    * @private
    */
-  handle: number | undefined;
+  declare handle: number | undefined;
   /**
    * @private
    */
-  error: Error | undefined;
+  declare error: Error | undefined;
   /**
    * @private
    */
-  connection: Connection | undefined;
+  declare connection: Connection | undefined;
   /**
    * @private
    */
-  timeout: number | undefined;
+  declare timeout: number | undefined;
 
   /**
    * @private
    */
-  rows?: Array<any>;
+  declare rows?: Array<any>;
   /**
    * @private
    */
-  rst?: Array<any>;
+  declare rst?: Array<any>;
   /**
    * @private
    */
-  rowCount?: number;
+  declare rowCount?: number;
 
   /**
    * @private
    */
-  callback: CompletionCallback;
+  declare callback: CompletionCallback;
 
 
-  shouldHonorAE?: boolean;
-  statementColumnEncryptionSetting: SQLServerStatementColumnEncryptionSetting;
-  cryptoMetadataLoaded: boolean;
+  declare shouldHonorAE?: boolean;
+  declare statementColumnEncryptionSetting: SQLServerStatementColumnEncryptionSetting;
+  declare cryptoMetadataLoaded: boolean;
 
   /**
    * This event, describing result set columns, will be emitted before row
-   * events are emitted. This event may be emited multiple times when more
+   * events are emitted. This event may be emitted multiple times when more
    * than one recordset is produced by the statement.
    *
    * An array like object, where the columns can be accessed either by index
@@ -153,8 +184,8 @@ class Request extends EventEmitter {
     event: 'row',
     listener:
       /**
-       * An array or object (depends on [[ConnectionOptions.useColumnNames]]), where the columns can be accessed by index/name.
-       * Each column has two properties, `metadata` and `value`：
+       * An array or object (depends on {@link ConnectionOptions.useColumnNames}), where the columns can be accessed by index/name.
+       * Each column has two properties, `metadata` and `value`:
        *
        * * `metadata`
        *
@@ -173,10 +204,10 @@ class Request extends EventEmitter {
    *
    * This token is used to indicate the completion of a SQL statement.
    * As multiple SQL statements can be sent to the server in a single SQL batch, multiple `done` can be generated.
-   * An `done` event is emited for each SQL statement in the SQL batch except variable declarations.
+   * An `done` event is emitted for each SQL statement in the SQL batch except variable declarations.
    * For execution of SQL statements within stored procedures, `doneProc` and `doneInProc` events are used in place of `done`.
    *
-   * If you are using [[Connection.execSql]] then SQL server may treat the multiple calls with the same query as a stored procedure.
+   * If you are using {@link Connection.execSql} then SQL server may treat the multiple calls with the same query as a stored procedure.
    * When this occurs, the `doneProc` and `doneInProc` events may be emitted instead. You must handle both events to ensure complete coverage.
    */
   on(
@@ -191,7 +222,7 @@ class Request extends EventEmitter {
        *
        * @param rst
        *   Rows as a result of executing the SQL statement.
-       *   Will only be avaiable if Connection's [[ConnectionOptions.rowCollectionOnDone]] is `true`.
+       *   Will only be available if Connection's {@link ConnectionOptions.rowCollectionOnDone} is `true`.
        */
       (rowCount: number | undefined, more: boolean, rst?: any[]) => void
   ): this
@@ -202,7 +233,7 @@ class Request extends EventEmitter {
    * Indicates the completion status of a SQL statement within a stored procedure. All rows from a statement
    * in a stored procedure have been provided (through `row` events).
    *
-   * This event may also occur when executing multiple calls with the same query using [[execSql]].
+   * This event may also occur when executing multiple calls with the same query using {@link Connection.execSql}.
    */
   on(
     event: 'doneInProc',
@@ -216,7 +247,7 @@ class Request extends EventEmitter {
        *
        * @param rst
        *   Rows as a result of executing the SQL statement.
-       *   Will only be avaiable if Connection's [[ConnectionOptions.rowCollectionOnDone]] is `true`.
+       *   Will only be available if Connection's {@link ConnectionOptions.rowCollectionOnDone} is `true`.
        */
       (rowCount: number | undefined, more: boolean, rst?: any[]) => void
   ): this
@@ -224,7 +255,7 @@ class Request extends EventEmitter {
   /**
    * Indicates the completion status of a stored procedure. This is also generated for stored procedures
    * executed through SQL statements.\
-   * This event may also occur when executing multiple calls with the same query using [[execSql]].
+   * This event may also occur when executing multiple calls with the same query using {@link Connection.execSql}.
    */
   on(
     event: 'doneProc',
@@ -238,13 +269,13 @@ class Request extends EventEmitter {
        *
        * @param rst
        *   Rows as a result of executing the SQL statement.
-       *   Will only be avaiable if Connection's [[ConnectionOptions.rowCollectionOnDone]] is `true`.
+       *   Will only be available if Connection's {@link ConnectionOptions.rowCollectionOnDone} is `true`.
        */
       (rowCount: number | undefined, more: boolean, procReturnStatusValue: number, rst?: any[]) => void
   ): this
 
   /**
-   * A value for an output parameter (that was added to the request with [[addOutputParameter]]).
+   * A value for an output parameter (that was added to the request with {@link addOutputParameter}).
    * See also `Using Parameters`.
    */
   on(
@@ -258,7 +289,7 @@ class Request extends EventEmitter {
        *   The parameter's output value.
        *
        * @param metadata
-       *   The same data that is exposed in the `columnMetaData` event.
+       *   The same data that is exposed in the `columnMetadata` event.
        */
       (parameterName: string, value: unknown, metadata: Metadata) => void
   ): this
@@ -274,6 +305,38 @@ class Request extends EventEmitter {
        *   An array of column numbers in the result set by which data is ordered.
        */
       (orderColumns: number[]) => void
+  ): this
+
+  /**
+   * This event gives the names of the base tables of the result set, if the query was
+   * executed in browse mode (e.g. with a `FOR BROWSE` clause or `SET NO_BROWSETABLE ON`).
+   */
+  on(
+    event: 'tabName',
+    listener:
+      /**
+       * @param tableNames
+       *   The names of the base tables referenced in the query, in the order the
+       *   `colInfo` event's `tableNum` values refer to them. Each name is given
+       *   as its individual parts (e.g. `['dbo', 'employees']`).
+       */
+      (tableNames: string[][]) => void
+  ): this
+
+  /**
+   * This event describes how the columns of the result set map back to the base tables
+   * given in the `tabName` event, if the query was executed in browse mode (e.g. with a
+   * `FOR BROWSE` clause or `SET NO_BROWSETABLE ON`).
+   */
+  on(
+    event: 'colInfo',
+    listener:
+      /**
+       * @param columns
+       *   One entry for each column in the result set, describing the base table
+       *   the column was derived from.
+       */
+      (columns: ColumnInfo[]) => void
   ): this
 
   on(event: 'requestCompleted', listener: () => void): this
@@ -340,6 +403,14 @@ class Request extends EventEmitter {
    * @private
    */
   emit(event: 'order', orderColumns: number[]): boolean
+  /**
+   * @private
+   */
+  emit(event: 'tabName', tableNames: string[][]): boolean
+  /**
+   * @private
+   */
+  emit(event: 'colInfo', columns: ColumnInfo[]): boolean
   emit(event: string | symbol, ...args: any[]) {
     return super.emit(event, ...args);
   }
@@ -358,6 +429,8 @@ class Request extends EventEmitter {
     this.parameters = [];
     this.parametersByName = {};
     this.preparing = false;
+    this.preparingVectorParameters = undefined;
+    this.preparedVectorParameters = new Map();
     this.handle = undefined;
     this.canceled = false;
     this.paused = false;
@@ -368,11 +441,21 @@ class Request extends EventEmitter {
     this.statementColumnEncryptionSetting = (options && options.statementColumnEncryptionSetting) || SQLServerStatementColumnEncryptionSetting.UseConnectionSetting;
     this.cryptoMetadataLoaded = false;
     this.callback = function(err: Error | undefined | null, rowCount?: number, rows?: any) {
+      // A cancellation only applies to the execution it was made for, so it
+      // must not fail later executions of the request - including ones that
+      // are started from the callback or event listeners below.
+      this.canceled = false;
+
       if (this.preparing) {
         this.preparing = false;
+        const vectorParameters = this.preparingVectorParameters;
+        this.preparingVectorParameters = undefined;
         if (err) {
           this.emit('error', err);
         } else {
+          if (vectorParameters) {
+            this.preparedVectorParameters = vectorParameters;
+          }
           this.emit('prepared');
         }
       } else {
@@ -394,12 +477,35 @@ class Request extends EventEmitter {
    *   The value that the parameter is to be given. The Javascript type of the
    *   argument should match that documented for data types.
    *
+   *   A `varchar(max)`, `nvarchar(max)` or `varbinary(max)` value, or the rows
+   *   of a table-valued parameter, can also be given as an async iterable
+   *   (e.g. a `Readable`) of chunks, or of rows. The source is read while the
+   *   request is being sent, so it does not have to fit in memory, and a
+   *   request that carries one can be executed only once.
+   *
+   *   String chunks may split UTF-16 surrogate pairs; the pairs are preserved
+   *   across chunk boundaries, including empty chunks. An unpaired surrogate
+   *   is handled by the type's encoding as it is for an in-memory value.
+   *   A `Buffer` chunk of 8 KB or more is sent by
+   *   reference, as `socket.write` would send it, so a source must not reuse
+   *   or modify a buffer it has yielded until the request has completed.
+   *
    * @param options
-   *   Additional type options. Optional.
+   *   Additional type options. For example, set `scale` to control the
+   *   fractional-second precision of a DateTime2 parameter:
+   *   `request.addParameter('createdAt', TYPES.DateTime2, date, { scale: 3 })`
+   *   sends the value with three fractional-second digits. For DateTime2
+   *   parameters, the default is 7 for non-null values and 0 for `null` values.
+   *
+   *   For `TYPES.Vector`, the value must be a `Float32Array` or
+   *   `Float16Array`, which determines the base type. `length` is the number
+   *   of dimensions. It is inferred from the value, and required when the
+   *   value is `null` or `undefined`, e.g. for an output parameter. Set
+   *   `baseType` to `'float16'` when there is no value.
    */
   // TODO: `type` must be a valid TDS value type
   addParameter(name: string, type: DataType, value?: unknown, options?: Readonly<ParameterOptions> | null) {
-    const { output = false, length, precision, scale } = options ?? {};
+    const { output = false, length, precision, scale, baseType } = options ?? {};
 
     const parameter: Parameter = {
       type: type,
@@ -408,7 +514,8 @@ class Request extends EventEmitter {
       output: output,
       length: length,
       precision: precision,
-      scale: scale
+      scale: scale,
+      baseType: baseType
     };
 
     this.parameters.push(parameter);
@@ -437,7 +544,9 @@ class Request extends EventEmitter {
   /**
    * @private
    */
-  makeParamsParameter(parameters: Parameter[]) {
+  makeParamsParameter(parameters: Parameter[]): string;
+  makeParamsParameter(parameters: Parameter[], onVectorError: (error: RequestError) => void): string | undefined;
+  makeParamsParameter(parameters: Parameter[], onVectorError?: (error: RequestError) => void) {
     let paramsParameter = '';
     for (let i = 0, len = parameters.length; i < len; i++) {
       const parameter = parameters[i];
@@ -445,7 +554,19 @@ class Request extends EventEmitter {
         paramsParameter += ', ';
       }
       paramsParameter += '@' + parameter.name + ' ';
-      paramsParameter += parameter.type.declaration(parameter);
+      try {
+        paramsParameter += parameter.type.declaration(parameter);
+      } catch (error: any) {
+        if (parameter.type !== Vector) {
+          throw error;
+        }
+        const requestError = new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM', { cause: error });
+        if (onVectorError) {
+          onVectorError(requestError);
+          return;
+        }
+        throw requestError;
+      }
       if (parameter.output) {
         paramsParameter += ' OUTPUT';
       }
@@ -456,21 +577,29 @@ class Request extends EventEmitter {
   /**
    * @private
    */
-  validateParameters(collation: Collation | undefined) {
+  validateParameters(collation: Collation | undefined, options: InternalConnectionOptions) {
+    const resolvedParameters: ResolvedParameter[] = [];
+
     for (let i = 0, len = this.parameters.length; i < len; i++) {
       const parameter = this.parameters[i];
 
+      let resolved;
       try {
-        parameter.value = parameter.type.validate(parameter.value, collation);
+        resolved = resolveParameter(parameter, collation, options);
       } catch (error: any) {
-        throw new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM');
+        throw new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM', { cause: error });
       }
+
+      parameter.value = resolved.data.value;
+      resolvedParameters.push(resolved);
     }
+
+    this.resolvedParameters = resolvedParameters;
   }
 
   /**
-   * Temporarily suspends the flow of data from the database. No more `row` events will be emitted until [[resume] is called.
-   * If this request is already in a paused state, calling [[pause]] has no effect.
+   * Temporarily suspends the flow of data from the database. No more `row` events will be emitted until {@link resume} is called.
+   * If this request is already in a paused state, calling {@link pause} has no effect.
    */
   pause() {
     if (this.paused) {
@@ -482,7 +611,7 @@ class Request extends EventEmitter {
 
   /**
    * Resumes the flow of data from the database.
-   * If this request is not in a paused state, calling [[resume]] has no effect.
+   * If this request is not in a paused state, calling {@link resume} has no effect.
    */
   resume() {
     if (!this.paused) {
@@ -510,7 +639,7 @@ class Request extends EventEmitter {
    * @param timeout
    *   The number of milliseconds before the request is considered failed,
    *   or `0` for no timeout. When no timeout is set for the request,
-   *   the [[ConnectionOptions.requestTimeout]] of the [[Connection]] is used.
+   *   the {@link ConnectionOptions.requestTimeout} of the {@link Connection} is used.
    */
   setTimeout(timeout?: number) {
     this.timeout = timeout;

@@ -1,4 +1,4 @@
-import { DataType } from '../data-type';
+import { type DataType } from '../data-type';
 
 const NULL_LENGTH = Buffer.from([0xFF, 0xFF]);
 
@@ -29,35 +29,32 @@ const Binary: { maximumLength: number } & DataType = {
     const value = parameter.value as Buffer | null;
 
     if (value != null) {
-      return value.length;
+      return value.length || 1;
     } else {
       return this.maximumLength;
     }
   },
 
-  generateTypeInfo(parameter) {
-    const buffer = Buffer.alloc(3);
-    buffer.writeUInt8(this.id, 0);
-    buffer.writeUInt16LE(parameter.length!, 1);
-    return buffer;
+  writeTypeInfo(buffer, parameter) {
+    buffer.writeUInt8(this.id);
+    buffer.writeUInt16LE(parameter.length!);
   },
 
-  generateParameterLength(parameter, options) {
-    if (parameter.value == null) {
-      return NULL_LENGTH;
-    }
-
-    const buffer = Buffer.alloc(2);
-    buffer.writeUInt16LE(parameter.length!, 0);
-    return buffer;
-  },
-
-  * generateParameterData(parameter, options) {
-    if (parameter.value == null) {
+  writeValue(buffer, parameter) {
+    const value = parameter.value as Buffer | null;
+    if (value == null) {
+      buffer.writeBuffer(NULL_LENGTH);
       return;
     }
 
-    yield parameter.value.slice(0, parameter.length !== undefined ? Math.min(parameter.length, this.maximumLength) : this.maximumLength);
+    const length = parameter.length != null ? parameter.length : this.maximumLength;
+    if (value.length > length) {
+      throw new TypeError(`Binary value of ${value.length} bytes exceeds the declared length of ${length}.`);
+    }
+
+    // Send the actual byte count; the server pads shorter values.
+    buffer.writeUInt16LE(value.length);
+    buffer.writeBuffer(value);
   },
 
   validate: function(value): Buffer | null {
@@ -70,6 +67,18 @@ const Binary: { maximumLength: number } & DataType = {
     }
 
     return value;
+  },
+
+  resolve(parameter) {
+    let value = this.validate(parameter.value, undefined);
+
+    // Treat a falsy length as unspecified, preserving parameter behavior.
+    const length = parameter.length || this.resolveLength!(parameter);
+    if (value != null && value.length > length) {
+      value = value.subarray(0, length);
+    }
+
+    return { value, length };
   }
 };
 

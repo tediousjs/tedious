@@ -1,9 +1,10 @@
 import BulkLoad from './bulk-load';
-import Connection, { ConnectionConfiguration } from './connection';
+import Connection, { type ConnectionAuthentication, type ConnectionConfiguration, type ConnectionOptions } from './connection';
 import Request from './request';
+import { type ExecutionOptions } from './execution-options';
 import { name } from './library';
 
-import { ConnectionError, RequestError } from './errors';
+import { ConnectionError, InputError, RequestError } from './errors';
 
 import { TYPES } from './data-type';
 import { ISOLATION_LEVEL } from './transaction';
@@ -23,8 +24,16 @@ export {
   Request,
   library,
   ConnectionError,
+  InputError,
   RequestError,
   TYPES,
   ISOLATION_LEVEL,
   TDS_VERSION
+};
+
+export type {
+  ConnectionAuthentication,
+  ConnectionConfiguration,
+  ConnectionOptions,
+  ExecutionOptions
 };

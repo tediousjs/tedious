@@ -1,21 +1,23 @@
 import crypto from 'crypto';
 import os from 'os';
-import { Socket } from 'net';
+import * as tls from 'tls';
+import * as net from 'net';
 import dns from 'dns';
 
 import constants from 'constants';
-import { createSecureContext, SecureContext, SecureContextOptions } from 'tls';
+import { type SecureContextOptions } from 'tls';
 
 import { Readable } from 'stream';
 
 import {
-  DefaultAzureCredential,
   ClientSecretCredential,
+  DefaultAzureCredential,
   ManagedIdentityCredential,
-  UsernamePasswordCredential,
+  UsernamePasswordCredential
 } from '@azure/identity';
+import { type AccessToken, type TokenCredential, isTokenCredential } from '@azure/core-auth';
 
-import BulkLoad, { Options as BulkLoadOptions, Callback as BulkLoadCallback } from './bulk-load';
+import BulkLoad, { type Options as BulkLoadOptions, type Callback as BulkLoadCallback } from './bulk-load';
 import Debug from './debug';
 import { EventEmitter, once } from 'events';
 import { instanceLookup } from './instance-lookup';
@@ -25,6 +27,7 @@ import PreloginPayload from './prelogin-payload';
 import Login7Payload from './login7-payload';
 import NTLMResponsePayload from './ntlm-payload';
 import Request from './request';
+import { abortError, type ExecutionOptions } from './execution-options';
 import RpcRequestPayload from './rpcrequest-payload';
 import SqlBatchPayload from './sqlbatch-payload';
 import MessageIO from './message-io';
@@ -35,38 +38,19 @@ import { connectInParallel, connectInSequence } from './connector';
 import { name as libraryName } from './library';
 import { versions } from './tds-versions';
 import Message from './message';
-import { Metadata } from './metadata-parser';
+import { type Metadata } from './metadata-parser';
 import { createNTLMRequest } from './ntlm';
 import { ColumnEncryptionAzureKeyVaultProvider } from './always-encrypted/keystore-provider-azure-key-vault';
 
-import { AbortController, AbortSignal } from 'node-abort-controller';
-import { Parameter, TYPES } from './data-type';
-import { BulkLoadPayload } from './bulk-load-payload';
+import { type Parameter, type ResolvedParameter, type DataType, TYPES, resolveParameter } from './data-type';
+import { VECTOR_SUPPORT_VERSION, float16ArraySupported, requiredVectorSupportVersion, type VectorBaseType } from './data-types/vector';
+import { BulkLoadPayload, type Row as BulkLoadRow } from './bulk-load-payload';
 import { Collation } from './collation';
+import Procedures from './special-stored-procedure';
 
-import AggregateError from 'es-aggregate-error';
 import { version } from '../package.json';
 import { URL } from 'url';
-import { AttentionTokenHandler, InitialSqlTokenHandler, Login7TokenHandler, RequestTokenHandler, TokenHandler } from './token/handler';
-
-let trustServerWarningEmitted = false;
-
-const emitTrustServerCertificateWarning = () => {
-  if (!trustServerWarningEmitted) {
-    trustServerWarningEmitted = true;
-    process.emitWarning('`config.options.trustServerCertificate` will default to false in the future. To silence this message, specify a value explicitly in the config options');
-  }
-};
-
-let domainRenameToTenantIdWarningEmitted = false;
-const emitDomainRenameToTenantIdWarning = () => {
-  if (!domainRenameToTenantIdWarningEmitted) {
-    domainRenameToTenantIdWarningEmitted = true;
-    process.emitWarning('`When using authentication type `azure-active-directory-password`,' +
-    ' config.authentication.options.domain` will be renamed to config.authentications.options.tenantId`' +
-    ' in the future. Rename `domain` to `tenantId` to silence this message.');
-  }
-};
+import { AttentionTokenHandler, azureActiveDirectoryPasswordDeprecationWarning, InitialSqlTokenHandler, Login7TokenHandler, RequestTokenHandler, TokenHandler } from './token/handler';
 
 type BeginTransactionCallback =
   /**
@@ -77,7 +61,7 @@ type BeginTransactionCallback =
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until this callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    * @param transactionDescriptor A Buffer that describe the transaction
    */
   (err: Error | null | undefined, transactionDescriptor?: Buffer) => void
@@ -91,7 +75,7 @@ type SaveTransactionCallback =
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until this callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    */
   (err: Error | null | undefined) => void;
 
@@ -104,7 +88,7 @@ type CommitTransactionCallback =
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until this callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    */
   (err: Error | null | undefined) => void;
 
@@ -117,7 +101,7 @@ type RollbackTransactionCallback =
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until this callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    */
   (err: Error | null | undefined) => void;
 
@@ -131,7 +115,7 @@ type ResetCallback =
    * As only one request at a time may be executed on a connection, another
    * request should not be initiated until this callback is called
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    */
   (err: Error | null | undefined) => void;
 
@@ -150,7 +134,7 @@ type TransactionCallback<T extends (err: Error | null | undefined, ...args: any[
    * As only one request at a time may be executed on a connection, another request should not
    * be initiated until the completion callback is called.
    *
-   * @param err If an error occurred, an [[Error]] object with details of the error.
+   * @param err If an error occurred, an {@link Error} object with details of the error.
    * @param txDone If no error occurred, a function to be called to commit or rollback the transaction.
    */
   (err: Error | null | undefined, txDone?: TransactionDone<T>) => void;
@@ -215,14 +199,61 @@ const DEFAULT_LANGUAGE = 'us_english';
  */
 const DEFAULT_DATEFORMAT = 'mdy';
 
+/**
+ * The values of the `vectorTypeSupport` connection option, see {@link ConnectionOptions.vectorTypeSupport}.
+ */
+export type VectorTypeSupport = 'off' | 'v1' | 'v2';
+
+/**
+ * The VECTORSUPPORT version requested at login for each `vectorTypeSupport`
+ * value.
+ *
+ * @private
+ */
+const VECTOR_TYPE_SUPPORT_VERSIONS: { [key in VectorTypeSupport]: number } = {
+  off: 0,
+  v1: VECTOR_SUPPORT_VERSION.V1,
+  v2: VECTOR_SUPPORT_VERSION.V2
+};
+
+/**
+ * A data type as used by a parameter or column, with the base type that
+ * applies to `TYPES.Vector`.
+ *
+ * @private
+ */
+interface VectorTypeUse {
+  type: DataType;
+  baseType?: VectorBaseType | undefined;
+}
+
+/**
+ * The types of RPC parameters, including the column types of table-valued
+ * parameters.
+ *
+ * @private
+ */
+function * parameterTypes(parameters: ResolvedParameter[]): Generator<VectorTypeUse> {
+  for (const parameter of parameters) {
+    yield { type: parameter.type, baseType: parameter.data.baseType };
+
+    if (parameter.type === TYPES.TVP) {
+      const table = parameter.data.value as { columns: VectorTypeUse[] } | null;
+      if (table) {
+        yield * table.columns;
+      }
+    }
+  }
+}
+
 interface AzureActiveDirectoryMsiAppServiceAuthentication {
   type: 'azure-active-directory-msi-app-service';
   options: {
     /**
-     * If you user want to connect to an Azure app service using a specific client account
-     * they need to provide `clientId` asscoiate to their created idnetity.
+     * If you want to connect to an Azure app service using a specific client account,
+     * you need to provide the `clientId` associated with your created identity.
      *
-     * This is optional for retrieve token from azure web app service
+     * This is optional for retrieving a token from Azure web app service.
      */
     clientId?: string;
   };
@@ -232,10 +263,10 @@ interface AzureActiveDirectoryMsiVmAuthentication {
   type: 'azure-active-directory-msi-vm';
   options: {
     /**
-     * If you want to connect using a specific client account
-     * they need to provide `clientId` associated to their created identity.
+     * If you want to connect using a specific client account,
+     * you need to provide the `clientId` associated with your created identity.
      *
-     * This is optional for retrieve a token
+     * This is optional for retrieving a token.
      */
     clientId?: string;
   };
@@ -245,10 +276,10 @@ interface AzureActiveDirectoryDefaultAuthentication {
   type: 'azure-active-directory-default';
   options: {
     /**
-     * If you want to connect using a specific client account
-     * they need to provide `clientId` associated to their created identity.
+     * If you want to connect using a specific client account,
+     * you need to provide the `clientId` associated with your created identity.
      *
-     * This is optional for retrieving a token
+     * This is optional for retrieving a token.
      */
     clientId?: string;
   };
@@ -259,23 +290,27 @@ interface AzureActiveDirectoryAccessTokenAuthentication {
   type: 'azure-active-directory-access-token';
   options: {
     /**
-     * A user need to provide `token` which they retrived else where
-     * to forming the connection.
+     * A user needs to provide a `token` which they retrieved elsewhere
+     * to form the connection.
      */
     token: string;
   };
 }
 
+/**
+ * @deprecated Use `token-credential` authentication with a suitable credential instead.
+ */
 interface AzureActiveDirectoryPasswordAuthentication {
+  /** @deprecated Use `token-credential` authentication with a suitable credential instead. */
   type: 'azure-active-directory-password';
   options: {
     /**
-     * A user need to provide `userName` asscoiate to their account.
+     * A user needs to provide a `userName` associated with their account.
      */
     userName: string;
 
     /**
-     * A user need to provide `password` asscoiate to their account.
+     * A user needs to provide a `password` associated with their account.
      */
     password: string;
 
@@ -306,6 +341,17 @@ interface AzureActiveDirectoryServicePrincipalSecret {
      * Directory (`tenant`) ID from your registered Azure application
      */
     tenantId: string;
+  };
+}
+
+/** Structure that defines the options that are necessary to authenticate the Tedious.JS instance with an `@azure/identity` token credential. */
+interface TokenCredentialAuthentication {
+  /** Unique designator for the type of authentication to be used. */
+  type: 'token-credential';
+  /** Set of configurations that are required or allowed with this authentication type. */
+  options: {
+    /** Credential object used to authenticate to the resource. */
+    credential: TokenCredential;
   };
 }
 
@@ -347,9 +393,11 @@ interface ErrorWithCode extends Error {
   code?: string;
 }
 
+export type ConnectionAuthentication = DefaultAuthentication | NtlmAuthentication | TokenCredentialAuthentication | AzureActiveDirectoryPasswordAuthentication | AzureActiveDirectoryMsiAppServiceAuthentication | AzureActiveDirectoryMsiVmAuthentication | AzureActiveDirectoryAccessTokenAuthentication | AzureActiveDirectoryServicePrincipalSecret | AzureActiveDirectoryDefaultAuthentication;
+
 interface InternalConnectionConfig {
   server: string;
-  authentication: DefaultAuthentication | NtlmAuthentication | AzureActiveDirectoryPasswordAuthentication | AzureActiveDirectoryMsiAppServiceAuthentication | AzureActiveDirectoryMsiVmAuthentication | AzureActiveDirectoryAccessTokenAuthentication | AzureActiveDirectoryServicePrincipalSecret | AzureActiveDirectoryDefaultAuthentication;
+  authentication: ConnectionAuthentication;
   options: InternalConnectionOptions;
 }
 
@@ -362,6 +410,7 @@ export interface InternalConnectionOptions {
   columnEncryptionSetting: boolean;
   columnNameReplacer: undefined | ((colName: string, index: number, metadata: Metadata) => string);
   connectionRetryInterval: number;
+  connector: undefined | (() => Promise<net.Socket>);
   connectTimeout: number;
   connectionIsolationLevel: typeof ISOLATION_LEVEL[keyof typeof ISOLATION_LEVEL];
   cryptoCredentialsDetails: SecureContextOptions;
@@ -384,7 +433,7 @@ export interface InternalConnectionOptions {
   enableImplicitTransactions: null | boolean;
   enableNumericRoundabort: null | boolean;
   enableQuotedIdentifier: null | boolean;
-  encrypt: boolean;
+  encrypt: string | boolean;
   encryptionKeyStoreProviders: KeyStoreProviderMap | undefined;
   fallbackToDefaultDb: boolean;
   instanceName: undefined | string;
@@ -407,6 +456,7 @@ export interface InternalConnectionOptions {
   trustServerCertificate: boolean;
   useColumnNames: boolean;
   useUTC: boolean;
+  vectorTypeSupport: VectorTypeSupport;
   workstationId: undefined | string;
   lowerCaseGuids: boolean;
 }
@@ -424,15 +474,13 @@ interface State {
   exit?(this: Connection, newState: State): void;
   events: {
     socketError?(this: Connection, err: Error): void;
-    connectTimeout?(this: Connection): void;
     message?(this: Connection, message: Message): void;
-    retry?(this: Connection): void;
-    reconnect?(this: Connection): void;
   };
 }
 
 type Authentication = DefaultAuthentication |
   NtlmAuthentication |
+  TokenCredentialAuthentication |
   AzureActiveDirectoryPasswordAuthentication |
   AzureActiveDirectoryMsiAppServiceAuthentication |
   AzureActiveDirectoryMsiVmAuthentication |
@@ -452,32 +500,32 @@ export interface ConnectionConfiguration {
    */
   options?: ConnectionOptions;
   /**
-   * Authentication realted options for connection.
+   * Authentication related options for connection.
    */
   authentication?: AuthenticationOptions;
 }
 
 interface DebugOptions {
   /**
-   * A boolean, controlling whether [[debug]] events will be emitted with text describing packet data details
+   * A boolean, controlling whether {@link Connection.on | `debug`} events will be emitted with text describing packet data details
    *
    * (default: `false`)
    */
   data: boolean;
   /**
-   * A boolean, controlling whether [[debug]] events will be emitted with text describing packet details
+   * A boolean, controlling whether {@link Connection.on | `debug`} events will be emitted with text describing packet details
    *
    * (default: `false`)
    */
   packet: boolean;
   /**
-   * A boolean, controlling whether [[debug]] events will be emitted with text describing packet payload details
+   * A boolean, controlling whether {@link Connection.on | `debug`} events will be emitted with text describing packet payload details
    *
    * (default: `false`)
    */
   payload: boolean;
   /**
-   * A boolean, controlling whether [[debug]] events will be emitted with text describing token stream tokens
+   * A boolean, controlling whether {@link Connection.on | `debug`} events will be emitted with text describing token stream tokens
    *
    * (default: `false`)
    */
@@ -487,7 +535,7 @@ interface DebugOptions {
 interface AuthenticationOptions {
   /**
    * Type of the authentication method, valid types are `default`, `ntlm`,
-   * `azure-active-directory-password`, `azure-active-directory-access-token`,
+   * `azure-active-directory-password` (deprecated), `azure-active-directory-access-token`,
    * `azure-active-directory-msi-vm`, `azure-active-directory-msi-app-service`,
    * `azure-active-directory-default`
    * or `azure-active-directory-service-principal-secret`
@@ -496,14 +544,15 @@ interface AuthenticationOptions {
   /**
    * Different options for authentication types:
    *
-   * * `default`: [[DefaultAuthentication.options]]
-   * * `ntlm` :[[NtlmAuthentication]]
-   * * `azure-active-directory-password` : [[AzureActiveDirectoryPasswordAuthentication.options]]
-   * * `azure-active-directory-access-token` : [[AzureActiveDirectoryAccessTokenAuthentication.options]]
-   * * `azure-active-directory-msi-vm` : [[AzureActiveDirectoryMsiVmAuthentication.options]]
-   * * `azure-active-directory-msi-app-service` : [[AzureActiveDirectoryMsiAppServiceAuthentication.options]]
-   * * `azure-active-directory-service-principal-secret` : [[AzureActiveDirectoryServicePrincipalSecret.options]]
-   * * `azure-active-directory-default` : [[AzureActiveDirectoryDefaultAuthentication.options]]
+   * * `default`: {@link DefaultAuthentication.options}
+   * * `ntlm` :{@link NtlmAuthentication}
+   * * `token-credential`: {@link TokenCredentialAuthentication.options}
+   * * `azure-active-directory-password` (deprecated): {@link AzureActiveDirectoryPasswordAuthentication.options}
+   * * `azure-active-directory-access-token` : {@link AzureActiveDirectoryAccessTokenAuthentication.options}
+   * * `azure-active-directory-msi-vm` : {@link AzureActiveDirectoryMsiVmAuthentication.options}
+   * * `azure-active-directory-msi-app-service` : {@link AzureActiveDirectoryMsiAppServiceAuthentication.options}
+   * * `azure-active-directory-service-principal-secret` : {@link AzureActiveDirectoryServicePrincipalSecret.options}
+   * * `azure-active-directory-default` : {@link AzureActiveDirectoryDefaultAuthentication.options}
    */
   options?: any;
 }
@@ -514,7 +563,7 @@ export interface ConnectionOptions {
    * during the given transaction's execution. This sets the value for `SET XACT_ABORT` during the
    * initial SQL phase of a connection [documentation](https://docs.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql).
    */
-  abortTransactionOnError?: boolean;
+  abortTransactionOnError?: boolean | undefined;
 
   /**
    * Application name used for identifying a specific application in profiling, logging or tracing tools of SQLServer.
@@ -525,14 +574,14 @@ export interface ConnectionOptions {
 
   /**
    * A boolean, controlling whether the column names returned will have the first letter converted to lower case
-   * (`true`) or not. This value is ignored if you provide a [[columnNameReplacer]].
+   * (`true`) or not. This value is ignored if you provide a {@link columnNameReplacer}.
    *
    * (default: `false`).
    */
   camelCaseColumns?: boolean;
 
   /**
-   * The number of milliseconds before the [[Request.cancel]] (abort) of a request is considered failed
+   * The number of milliseconds before the {@link Request.cancel} (abort) of a request is considered failed
    *
    * (default: `5000`).
    */
@@ -555,6 +604,13 @@ export interface ConnectionOptions {
   connectionRetryInterval?: number;
 
   /**
+   * Custom connector factory method.
+   *
+   * (default: `undefined`)
+   */
+  connector?: () => Promise<net.Socket>;
+
+  /**
    * The number of milliseconds before the attempt to connect is considered failed
    *
    * (default: `15000`).
@@ -571,13 +627,13 @@ export interface ConnectionOptions {
    * * `SERIALIZABLE`
    * * `SNAPSHOT`
    *
-   * (default: `READ_COMMITED`).
+   * (default: `READ_COMMITTED`).
    */
   connectionIsolationLevel?: number;
 
   /**
    * When encryption is used, an object may be supplied that will be used
-   * for the first argument when calling [`tls.createSecurePair`](http://nodejs.org/docs/latest/api/tls.html#tls_tls_createsecurepair_credentials_isserver_requestcert_rejectunauthorized)
+   * for the first argument when calling [`tls.createSecureContext`](https://nodejs.org/docs/latest/api/tls.html#tlscreatesecurecontextoptions).
    *
    * (default: `{}`)
    */
@@ -665,7 +721,7 @@ export interface ConnectionOptions {
   enableImplicitTransactions?: boolean;
 
   /**
-   * If false, error is not generated during loss of precession.
+   * If false, error is not generated during loss of precision.
    *
    * (default: `false`)
    */
@@ -679,15 +735,17 @@ export interface ConnectionOptions {
   enableQuotedIdentifier?: boolean;
 
   /**
-   * A boolean determining whether or not the connection will be encrypted. Set to `true` if you're on Windows Azure.
+   * A string value that can be only set to 'strict', which indicates the usage TDS 8.0 protocol. Otherwise,
+   * a boolean determining whether or not the connection will be encrypted.
+   * When `true`, the connection fails if the server does not negotiate full encryption.
    *
-   * (default: `false`)
+   * (default: `true`)
    */
-  encrypt?: boolean;
+  encrypt?: string | boolean;
 
   /**
-   * By default, if the database requested by [[database]] cannot be accessed,
-   * the connection will fail with an error. However, if [[fallbackToDefaultDb]] is
+   * By default, if the database requested by {@link database} cannot be accessed,
+   * the connection will fail with an error. However, if {@link fallbackToDefaultDb} is
    * set to `true`, then the user's default database will be used instead
    *
    * (default: `false`)
@@ -701,7 +759,7 @@ export interface ConnectionOptions {
    *
    * (no default)
    *
-   * Mutually exclusive with [[port]].
+   * Mutually exclusive with {@link port}.
    */
   instanceName?: string | undefined;
 
@@ -715,7 +773,7 @@ export interface ConnectionOptions {
    * * `SERIALIZABLE`
    * * `SNAPSHOT`
    *
-   * (default: `READ_COMMITED`).
+   * (default: `READ_COMMITTED`).
    */
   isolationLevel?: number;
 
@@ -732,7 +790,14 @@ export interface ConnectionOptions {
   localAddress?: string | undefined;
 
   /**
-   * The maximum number of connection retries for transient errors.、
+   * A boolean determining whether to parse unique identifier type with lowercase case characters.
+   *
+   * (default: `false`).
+   */
+  lowerCaseGuids?: boolean;
+
+  /**
+   * The maximum number of connection retries for transient errors.
    *
    * (default: `3`).
    */
@@ -756,9 +821,9 @@ export interface ConnectionOptions {
   /**
    * Port to connect to (default: `1433`).
    *
-   * Mutually exclusive with [[instanceName]]
+   * Mutually exclusive with {@link instanceName}
    */
-  port?: number;
+  port?: number | undefined;
 
   /**
    * A boolean, determining whether the connection will request read only access from a SQL Server Availability
@@ -769,7 +834,9 @@ export interface ConnectionOptions {
   readOnlyIntent?: boolean;
 
   /**
-   * The number of milliseconds before a request is considered failed, or `0` for no timeout
+   * The number of milliseconds before a request is considered failed, or `0` for no timeout.
+   *
+   * As soon as a response is received, the timeout is cleared. This means that queries that immediately return a response have ability to run longer than this timeout.
    *
    * (default: `15000`).
    */
@@ -777,9 +844,9 @@ export interface ConnectionOptions {
 
   /**
    * A boolean, that when true will expose received rows in Requests done related events:
-   * * [[Request.Event_doneInProc]]
-   * * [[Request.Event_doneProc]]
-   * * [[Request.Event_done]]
+   * * {@link Request.on | `doneInProc`}
+   * * {@link Request.on | `doneProc`}
+   * * {@link Request.on | `done`}
    *
    * (default: `false`)
    *
@@ -789,7 +856,7 @@ export interface ConnectionOptions {
   rowCollectionOnDone?: boolean;
 
   /**
-   * A boolean, that when true will expose received rows in Requests' completion callback.See [[Request.constructor]].
+   * A boolean, that when true will expose received rows in Requests' completion callback.See {@link Request.constructor}.
    *
    * (default: `false`)
    *
@@ -802,7 +869,7 @@ export interface ConnectionOptions {
    * The version of TDS to use. If server doesn't support specified version, negotiated version is used instead.
    *
    * The versions are available from `require('tedious').TDS_VERSION`.
-   * * `7_1`
+   * * `7_1` (deprecated, support will be removed in a future version)
    * * `7_2`
    * * `7_3_A`
    * * `7_3_B`
@@ -810,14 +877,14 @@ export interface ConnectionOptions {
    *
    * (default: `7_4`)
    */
-  tdsVersion?: string;
+  tdsVersion?: string | undefined;
 
   /**
    * Specifies the size of varchar(max), nvarchar(max), varbinary(max), text, ntext, and image data returned by a SELECT statement.
    *
    * (default: `2147483647`)
    */
-  textsize?: string;
+  textsize?: number;
 
   /**
    * If "true", the SQL Server SSL certificate is automatically trusted when the communication layer is encrypted using SSL.
@@ -826,10 +893,14 @@ export interface ConnectionOptions {
    * the driver raises an error and terminates the connection. Make sure the value passed to serverName exactly
    * matches the Common Name (CN) or DNS name in the Subject Alternate Name in the server certificate for an SSL connection to succeed.
    *
-   * (default: `true`)
+   * (default: `false`)
    */
   trustServerCertificate?: boolean;
 
+  /**
+   *
+   */
+  serverName?: string;
   /**
    * A boolean determining whether to return rows as arrays or key-value collections.
    *
@@ -845,6 +916,26 @@ export interface ConnectionOptions {
   useUTC?: boolean;
 
   /**
+   * Determines whether, and up to which version, native support for the `vector` data type is negotiated with the
+   * server at login (requires TDS 7.4).
+   *
+   * * `'off'`: vector support is not requested. The server sends `vector` values as JSON array text in
+   *   `varchar(max)`, and `TYPES.Vector` parameters, bulk load columns and TVP columns are rejected. Vectors can
+   *   still be sent manually as JSON array text with `TYPES.NVarChar`, wrapped in `CAST(@v AS vector(n))` where a
+   *   vector function such as `VECTOR_DISTANCE` needs a `vector` argument.
+   * * `'v1'`: `vector` values with `float32` elements are exchanged in the native binary format.
+   * * `'v2'`: `vector` values with `float32` or `float16` elements are exchanged in the native binary format.
+   *   `float16` parameters, bulk load columns and TVP columns require it, along with `Float16Array`
+   *   (Node.js 24 or later). On Node.js versions without `Float16Array`, version 1 is requested instead.
+   *
+   * The server acknowledges the highest version both sides support. Servers without the `vector` data type ignore
+   * the request.
+   *
+   * (default: `'off'`)
+   */
+  vectorTypeSupport?: VectorTypeSupport;
+
+  /**
    * The workstation ID (WSID) of the client, default os.hostname().
    * Used for identifying a specific client in profiling, logging or
    * tracing client activity in SQLServer.
@@ -852,31 +943,45 @@ export interface ConnectionOptions {
    * The value is reported by the TSQL function HOST_NAME().
    */
   workstationId?: string | undefined;
-
-  /**
-   * A boolean determining whether to parse unique identifier type with lowercase case characters.
-   *
-   * (default: `false`).
-   */
-  lowerCaseGuids?: boolean;
 }
-
-/**
- * @private
- */
-const CLEANUP_TYPE = {
-  NORMAL: 0,
-  REDIRECT: 1,
-  RETRY: 2
-};
 
 interface RoutingData {
   server: string;
   port: number;
+  instance: string;
 }
 
 /**
- * A [[Connection]] instance represents a single connection to a database server.
+ * Runs the given function, providing it with a promise that will reject
+ * with the given signal's abort reason once the signal is aborted.
+ *
+ * The function can race this promise against any asynchronous work it
+ * performs (potentially multiple times) to make itself abortable.
+ *
+ * The rejection is always considered handled, and the signal's abort
+ * listener is removed once the function settles.
+ */
+async function withAbortRace<T>(signal: AbortSignal, func: (signalAborted: Promise<never>) => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+
+  const { promise: signalAborted, reject } = Promise.withResolvers<never>();
+
+  // Prevent unhandled rejections if the signal is aborted while
+  // `func` is not currently racing against `signalAborted`.
+  signalAborted.catch(() => {});
+
+  const onAbort = () => { reject(signal.reason); };
+  signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    return await func(signalAborted);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * A {@link Connection} instance represents a single connection to a database server.
  *
  * ```js
  * var Connection = require('tedious').Connection;
@@ -890,68 +995,64 @@ interface RoutingData {
  * var connection = new Connection(config);
  * ```
  *
- * Only one request at a time may be executed on a connection. Once a [[Request]]
- * has been initiated (with [[Connection.callProcedure]], [[Connection.execSql]],
- * or [[Connection.execSqlBatch]]), another should not be initiated until the
- * [[Request]]'s completion callback is called.
+ * Only one request at a time may be executed on a connection. Once a {@link Request}
+ * has been initiated (with {@link Connection.callProcedure}, {@link Connection.execSql},
+ * or {@link Connection.execSqlBatch}), another should not be initiated until the
+ * {@link Request}'s completion callback is called.
  */
 class Connection extends EventEmitter {
   /**
    * @private
    */
-  fedAuthRequired: boolean;
+  declare fedAuthRequired: boolean;
   /**
    * @private
    */
-  config: InternalConnectionConfig;
+  declare config: InternalConnectionConfig;
   /**
    * @private
    */
-  secureContext: SecureContext;
+  declare secureContextOptions: SecureContextOptions;
   /**
    * @private
    */
-  inTransaction: boolean;
+  declare inTransaction: boolean;
   /**
    * @private
    */
-  transactionDescriptors: Buffer[];
+  declare transactionDescriptors: Buffer[];
   /**
    * @private
    */
-  transactionDepth: number;
+  declare transactionDepth: number;
   /**
    * @private
    */
-  isSqlBatch: boolean;
+  declare isSqlBatch: boolean;
   /**
    * @private
    */
-  curTransientRetryCount: number;
+  declare curTransientRetryCount: number;
   /**
    * @private
    */
-  transientErrorLookup: TransientErrorLookup;
+  declare transientErrorLookup: TransientErrorLookup;
   /**
    * @private
    */
-  closed: boolean;
+  declare closed: boolean;
   /**
    * @private
    */
-  loginError: undefined | AggregateError | ConnectionError;
+  declare debug: Debug;
   /**
    * @private
    */
-  debug: Debug;
+  declare ntlmpacket: undefined | any;
   /**
    * @private
    */
-  ntlmpacket: undefined | any;
-  /**
-   * @private
-   */
-  ntlmpacketBuffer: undefined | Buffer;
+  declare ntlmpacketBuffer: undefined | Buffer;
 
   /**
    * @private
@@ -971,69 +1072,125 @@ class Connection extends EventEmitter {
     SENT_CLIENT_REQUEST: State;
     SENT_ATTENTION: State;
     FINAL: State;
-  }
+  };
 
   /**
    * @private
    */
-  routingData: undefined | RoutingData;
+  declare routingData: undefined | RoutingData;
 
   /**
    * @private
    */
-  messageIo!: MessageIO;
+  declare messageIo: MessageIO;
   /**
    * @private
    */
-  state: State;
+  declare state: State;
   /**
    * @private
    */
-  resetConnectionOnNextRequest: undefined | boolean;
+  declare resetConnectionOnNextRequest: undefined | boolean;
 
   /**
    * @private
    */
-  request: undefined | Request | BulkLoad;
+  declare request: undefined | Request | BulkLoad;
   /**
    * @private
    */
-  procReturnStatusValue: undefined | any;
+  declare procReturnStatusValue: undefined | any;
   /**
    * @private
    */
-  socket: undefined | Socket;
+  declare socket: undefined | net.Socket;
   /**
    * @private
    */
-  messageBuffer: Buffer;
+  declare messageBuffer: Buffer;
 
   /**
    * @private
    */
-  connectTimer: undefined | NodeJS.Timeout;
+  declare cancelTimer: undefined | NodeJS.Timeout;
   /**
    * @private
    */
-  cancelTimer: undefined | NodeJS.Timeout;
+  declare requestTimer: undefined | NodeJS.Timeout;
+
   /**
+   * Controller used to abort the connection establishment process
+   * when the connection is closed before it was fully established.
+   *
    * @private
    */
-  requestTimer: undefined | NodeJS.Timeout;
+  declare closeController: undefined | AbortController;
+
   /**
+   * Whether an attention message was sent to the server to cancel the
+   * currently active request.
+   *
    * @private
    */
-  retryTimer: undefined | NodeJS.Timeout;
+  declare attentionSent: boolean;
+
+  /**
+   * Aborted to cancel the execution of the current request, with the error
+   * that the request completes with as the reason. Whatever cancels the
+   * execution - `cancel()`, the request timeout or the abort signal of the
+   * execution - aborts it, and the first one to do so determines the error.
+   *
+   * `makeRequest` creates a new controller for every execution, which is
+   * released once the execution completed.
+   *
+   * @private
+   */
+  declare requestController: undefined | AbortController;
+
+  /**
+   * Removes the listeners that abort {@link requestController}: the ones on
+   * the request's `cancel` event and on the execution's abort signal.
+   *
+   * @private
+   */
+  declare removeRequestCancelListeners: undefined | (() => void);
 
   /**
    * @private
    */
-  _cancelAfterRequestSent: () => void;
+  declare databaseCollation: Collation | undefined;
+
+  /**
+   * The VECTORSUPPORT version acknowledged by the server at login, or `0` if
+   * vector support was not negotiated. See `vectorTypeSupport`.
+   *
+   * @private
+   */
+  declare vectorSupportVersion: number;
+
+  /**
+   * The VECTORSUPPORT version sent in the last LOGIN7 packet, or `0` if
+   * vector support was not requested. The server's acknowledgement is
+   * checked against it.
+   *
+   * @private
+   */
+  declare loginVectorSupportVersion: number;
 
   /**
    * @private
    */
-  databaseCollation: Collation | undefined;
+  declare _onSocketClose: (hadError: boolean) => void;
+
+  /**
+   * @private
+   */
+  declare _onSocketError: (err: Error) => void;
+
+  /**
+   * @private
+   */
+  declare _onSocketEnd: () => void;
 
   /**
    * Note: be aware of the different options field:
@@ -1069,7 +1226,7 @@ class Connection extends EventEmitter {
 
     this.fedAuthRequired = false;
 
-    let authentication: InternalConnectionConfig['authentication'];
+    let authentication: ConnectionAuthentication;
     if (config.authentication !== undefined) {
       if (typeof config.authentication !== 'object' || config.authentication === null) {
         throw new TypeError('The "config.authentication" property must be of type Object.');
@@ -1082,8 +1239,8 @@ class Connection extends EventEmitter {
         throw new TypeError('The "config.authentication.type" property must be of type string.');
       }
 
-      if (type !== 'default' && type !== 'ntlm' && type !== 'azure-active-directory-password' && type !== 'azure-active-directory-access-token' && type !== 'azure-active-directory-msi-vm' && type !== 'azure-active-directory-msi-app-service' && type !== 'azure-active-directory-service-principal-secret' && type !== 'azure-active-directory-default') {
-        throw new TypeError('The "type" property must one of "default", "ntlm", "azure-active-directory-password", "azure-active-directory-access-token", "azure-active-directory-default", "azure-active-directory-msi-vm" or "azure-active-directory-msi-app-service" or "azure-active-directory-service-principal-secret".');
+      if (type !== 'default' && type !== 'ntlm' && type !== 'token-credential' && type !== 'azure-active-directory-password' && type !== 'azure-active-directory-access-token' && type !== 'azure-active-directory-msi-vm' && type !== 'azure-active-directory-msi-app-service' && type !== 'azure-active-directory-service-principal-secret' && type !== 'azure-active-directory-default') {
+        throw new TypeError('The "type" property must one of "default", "ntlm", "token-credential", "azure-active-directory-password", "azure-active-directory-access-token", "azure-active-directory-default", "azure-active-directory-msi-vm" or "azure-active-directory-msi-app-service" or "azure-active-directory-service-principal-secret".');
       }
 
       if (typeof options !== 'object' || options === null) {
@@ -1111,25 +1268,28 @@ class Connection extends EventEmitter {
             domain: options.domain && options.domain.toUpperCase()
           }
         };
+      } else if (type === 'token-credential') {
+        if (!isTokenCredential(options.credential)) {
+          throw new TypeError('The "config.authentication.options.credential" property must be an instance of the token credential class.');
+        }
+
+        authentication = {
+          type: 'token-credential',
+          options: {
+            credential: options.credential
+          }
+        };
       } else if (type === 'azure-active-directory-password') {
+        if (typeof options.clientId !== 'string') {
+          throw new TypeError('The "config.authentication.options.clientId" property must be of type string.');
+        }
+
         if (options.userName !== undefined && typeof options.userName !== 'string') {
           throw new TypeError('The "config.authentication.options.userName" property must be of type string.');
         }
 
         if (options.password !== undefined && typeof options.password !== 'string') {
           throw new TypeError('The "config.authentication.options.password" property must be of type string.');
-        }
-
-        if (options.clientId !== undefined && typeof options.clientId !== 'string') {
-          throw new TypeError('The "config.authentication.options.clientId" property must be of type string.');
-        } else if (options.clientId === undefined) {
-          emitAzureADPasswordClientIdDeprecationWarning();
-        }
-
-        if (options.domain !== undefined && typeof options.domain !== 'string') {
-          throw new TypeError('The "config.authentication.options.domain" property must be of type string.');
-        } else if (options.domain !== undefined) {
-          emitDomainRenameToTenantIdWarning();
         }
 
         if (options.tenantId !== undefined && typeof options.tenantId !== 'string') {
@@ -1141,8 +1301,8 @@ class Connection extends EventEmitter {
           options: {
             userName: options.userName,
             password: options.password,
-            tenantId: options.tenantId ?? options.domain,
-            clientId: options.clientId ?? '7f98cb04-cd1e-40df-9140-3bf7e2cea4db'
+            tenantId: options.tenantId,
+            clientId: options.clientId
           }
         };
       } else if (type === 'azure-active-directory-access-token') {
@@ -1244,11 +1404,12 @@ class Connection extends EventEmitter {
         appName: undefined,
         camelCaseColumns: false,
         cancelTimeout: DEFAULT_CANCEL_TIMEOUT,
-        columnEncryptionKeyCacheTTL: 2 * 60 * 60 * 1000,  // Units: miliseconds
+        columnEncryptionKeyCacheTTL: 2 * 60 * 60 * 1000,  // Units: milliseconds
         columnEncryptionSetting: false,
         columnNameReplacer: undefined,
         connectionRetryInterval: DEFAULT_CONNECT_RETRY_INTERVAL,
         connectTimeout: DEFAULT_CONNECT_TIMEOUT,
+        connector: undefined,
         connectionIsolationLevel: ISOLATION_LEVEL.READ_COMMITTED,
         cryptoCredentialsDetails: {},
         database: undefined,
@@ -1290,9 +1451,10 @@ class Connection extends EventEmitter {
         tdsVersion: DEFAULT_TDS_VERSION,
         textsize: DEFAULT_TEXTSIZE,
         trustedServerNameAE: undefined,
-        trustServerCertificate: true,
+        trustServerCertificate: false,
         useColumnNames: false,
         useUTC: true,
+        vectorTypeSupport: 'off',
         workstationId: undefined,
         lowerCaseGuids: false
       }
@@ -1343,14 +1505,6 @@ class Connection extends EventEmitter {
         this.config.options.columnNameReplacer = config.options.columnNameReplacer;
       }
 
-      if (config.options.connectTimeout !== undefined) {
-        if (typeof config.options.connectTimeout !== 'number') {
-          throw new TypeError('The "config.options.connectTimeout" property must be of type number.');
-        }
-
-        this.config.options.connectTimeout = config.options.connectTimeout;
-      }
-
       if (config.options.connectionIsolationLevel !== undefined) {
         assertValidIsolationLevel(config.options.connectionIsolationLevel, 'config.options.connectionIsolationLevel');
 
@@ -1363,6 +1517,14 @@ class Connection extends EventEmitter {
         }
 
         this.config.options.connectTimeout = config.options.connectTimeout;
+      }
+
+      if (config.options.connector !== undefined) {
+        if (typeof config.options.connector !== 'function') {
+          throw new TypeError('The "config.options.connector" property must be a function.');
+        }
+
+        this.config.options.connector = config.options.connector;
       }
 
       if (config.options.cryptoCredentialsDetails !== undefined) {
@@ -1514,10 +1676,11 @@ class Connection extends EventEmitter {
 
         this.config.options.enableQuotedIdentifier = config.options.enableQuotedIdentifier;
       }
-
       if (config.options.encrypt !== undefined) {
         if (typeof config.options.encrypt !== 'boolean') {
-          throw new TypeError('The "config.options.encrypt" property must be of type boolean.');
+          if (config.options.encrypt !== 'strict') {
+            throw new TypeError('The "encrypt" property must be set to "strict", or of type boolean.');
+          }
         }
 
         this.config.options.encrypt = config.options.encrypt;
@@ -1675,8 +1838,13 @@ class Connection extends EventEmitter {
         }
 
         this.config.options.trustServerCertificate = config.options.trustServerCertificate;
-      } else {
-        emitTrustServerCertificateWarning();
+      }
+
+      if (config.options.serverName !== undefined) {
+        if (typeof config.options.serverName !== 'string') {
+          throw new TypeError('The "config.options.serverName" property must be of type string.');
+        }
+        this.config.options.serverName = config.options.serverName;
       }
 
       if (config.options.useColumnNames !== undefined) {
@@ -1710,23 +1878,29 @@ class Connection extends EventEmitter {
 
         this.config.options.lowerCaseGuids = config.options.lowerCaseGuids;
       }
+
+      if (config.options.vectorTypeSupport !== undefined) {
+        if (!Object.hasOwn(VECTOR_TYPE_SUPPORT_VERSIONS, config.options.vectorTypeSupport)) {
+          throw new TypeError('The "config.options.vectorTypeSupport" property must be one of \'off\', \'v1\' or \'v2\'.');
+        }
+
+        this.config.options.vectorTypeSupport = config.options.vectorTypeSupport;
+      }
     }
 
-    let credentialsDetails = this.config.options.cryptoCredentialsDetails;
-    if (credentialsDetails.secureOptions === undefined) {
+    this.secureContextOptions = this.config.options.cryptoCredentialsDetails;
+    if (this.secureContextOptions.secureOptions === undefined) {
       // If the caller has not specified their own `secureOptions`,
       // we set `SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS` here.
       // Older SQL Server instances running on older Windows versions have
       // trouble with the BEAST workaround in OpenSSL.
       // As BEAST is a browser specific exploit, we can just disable this option here.
-      credentialsDetails = Object.create(credentialsDetails, {
+      this.secureContextOptions = Object.create(this.secureContextOptions, {
         secureOptions: {
           value: constants.SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS
         }
       });
     }
-
-    this.secureContext = createSecureContext(credentialsDetails);
 
     this.debug = this.createDebug();
     this.inTransaction = false;
@@ -1747,9 +1921,32 @@ class Connection extends EventEmitter {
 
     this.state = this.STATE.INITIALIZED;
 
-    this._cancelAfterRequestSent = () => {
-      this.messageIo.sendMessage(TYPE.ATTENTION);
-      this.createCancelTimer();
+    this.attentionSent = false;
+    this.requestController = undefined;
+    this.removeRequestCancelListeners = undefined;
+    this.vectorSupportVersion = 0;
+    this.loginVectorSupportVersion = 0;
+
+    this._onSocketClose = () => {
+      this.socketClose();
+    };
+
+    this._onSocketEnd = () => {
+      this.socketEnd();
+    };
+
+    this._onSocketError = (error) => {
+      // Nothing left to route once the connection is closed: `Final` has no
+      // `socketError` handler, and the error would only surface as noise
+      // after `close()`. (Mirrors `socketEnd()`.)
+      if (this.state === this.STATE.FINAL) {
+        return;
+      }
+
+      this.dispatchEvent('socketError', error);
+      process.nextTick(() => {
+        this.emit('error', this.wrapSocketError(error));
+      });
     };
   }
 
@@ -1773,7 +1970,22 @@ class Connection extends EventEmitter {
       this.once('error', onError);
     }
 
+    this.closeController = new AbortController();
+
     this.transitionTo(this.STATE.CONNECTING);
+    this.initialiseConnection().then(() => {
+      process.nextTick(() => {
+        this.emit('connect');
+      });
+    }, (err) => {
+      this.transitionTo(this.STATE.FINAL);
+
+      process.nextTick(() => {
+        this.emit('connect', err);
+      });
+
+      this.cleanupConnection();
+    });
   }
 
   /**
@@ -1787,8 +1999,8 @@ class Connection extends EventEmitter {
   on(
     event: 'connect',
     /**
-     * @param err If successfully connected, will be falsey. If there was a
-     *   problem (with either connecting or validation), will be an [[Error]] object.
+     * @param err If successfully connected, will be falsy. If there was a
+     *   problem (with either connecting or validation), will be an {@link Error} object.
      */
     listener: (err: Error | undefined) => void
   ): this
@@ -1817,7 +2029,7 @@ class Connection extends EventEmitter {
   /**
    * The connection has ended.
    *
-   * This may be as a result of the client calling [[close]], the server
+   * This may be as a result of the client calling {@link close}, the server
    * closing the connection, or a network error.
    */
   on(event: 'end', listener: () => void): this
@@ -1858,6 +2070,10 @@ class Connection extends EventEmitter {
    * @private
    */
   emit(event: 'databaseChange', databaseName: string): boolean
+  /**
+   * @private
+   */
+  emit(event: 'databaseMirroringPartner', partnerInstanceName: string): boolean
   /**
    * @private
    */
@@ -1910,69 +2126,193 @@ class Connection extends EventEmitter {
   /**
    * Closes the connection to the database.
    *
-   * The [[Event_end]] will be emitted once the connection has been closed.
+   * The {@link Connection.on | `end` event} will be emitted once the connection has been closed.
    */
   close() {
+    this.closeController?.abort(new ConnectionError('Connection closed before the connection was established.', 'ECLOSE'));
+
     this.transitionTo(this.STATE.FINAL);
+    this.cleanupConnection();
   }
 
   /**
    * @private
    */
-  initialiseConnection() {
-    const signal = this.createConnectTimer();
+  async initialiseConnection() {
+    const timeoutController = new AbortController();
 
-    if (this.config.options.port) {
-      return this.connectOnPort(this.config.options.port, this.config.options.multiSubnetFailover, signal);
-    } else {
-      return instanceLookup({
-        server: this.config.server,
-        instanceName: this.config.options.instanceName!,
-        timeout: this.config.options.connectTimeout,
-        signal: signal
-      }).then((port) => {
-        process.nextTick(() => {
-          this.connectOnPort(port, this.config.options.multiSubnetFailover, signal);
-        });
-      }, (err) => {
-        if (err.name === 'AbortError') {
-          // Ignore the AbortError for now, this is still handled by the connectTimer firing
-          return;
+    const connectTimer = setTimeout(() => {
+      const hostPostfix = this.config.options.port ? `:${this.config.options.port}` : `\\${this.config.options.instanceName}`;
+      // If we have routing data stored, this connection has been redirected
+      const server = this.routingData ? this.routingData.server : this.config.server;
+      const port = this.routingData ? `:${this.routingData.port}` : hostPostfix;
+      // Grab the target host from the connection configuration, and from a redirect message
+      // otherwise, leave the message empty.
+      const routingMessage = this.routingData ? ` (redirected from ${this.config.server}${hostPostfix})` : '';
+      const message = `Failed to connect to ${server}${port}${routingMessage} in ${this.config.options.connectTimeout}ms`;
+      this.debug.log(message);
+
+      timeoutController.abort(new ConnectionError(message, 'ETIMEOUT'));
+    }, this.config.options.connectTimeout);
+
+    try {
+      let signal = AbortSignal.any([timeoutController.signal, this.closeController!.signal]);
+
+      let port = this.config.options.port;
+
+      if (!port) {
+        try {
+          port = await instanceLookup({
+            server: this.config.server,
+            instanceName: this.config.options.instanceName!,
+            timeout: this.config.options.connectTimeout,
+            signal: signal
+          });
+        } catch (err: any) {
+          signal.throwIfAborted();
+
+          throw new ConnectionError(err.message, 'EINSTLOOKUP', { cause: err });
         }
+      }
 
-        process.nextTick(() => {
-          this.emit('connect', new ConnectionError(err.message, 'EINSTLOOKUP'));
-        });
-      });
+      let socket;
+      try {
+        socket = await this.connectOnPort(port, this.config.options.multiSubnetFailover, signal, this.config.options.connector);
+      } catch (err: any) {
+        signal.throwIfAborted();
+
+        throw this.wrapSocketError(err);
+      }
+
+      try {
+        const controller = new AbortController();
+        const onError = (err: Error) => {
+          controller.abort(this.wrapSocketError(err));
+        };
+        const onClose = () => {
+          this.debug.log('connection to ' + this.config.server + ':' + this.config.options.port + ' closed');
+        };
+        const onEnd = () => {
+          this.debug.log('socket ended');
+
+          const error: ErrorWithCode = new Error('socket hang up');
+          error.code = 'ECONNRESET';
+          controller.abort(this.wrapSocketError(error));
+        };
+
+        socket.once('error', onError);
+        socket.once('close', onClose);
+        socket.once('end', onEnd);
+
+        try {
+          signal = AbortSignal.any([signal, controller.signal]);
+
+          // The connection may have been closed while we were waiting for the
+          // socket to connect. Adding an abort listener to an already aborted
+          // signal will not call the listener, so we need to check here.
+          signal.throwIfAborted();
+
+          socket.setKeepAlive(true, KEEP_ALIVE_INITIAL_DELAY);
+
+          this.messageIo = new MessageIO(socket, this.config.options.packetSize, this.debug);
+          this.messageIo.on('secure', (cleartext) => { this.emit('secure', cleartext); });
+
+          this.socket = socket;
+
+          this.debug.log('connected to ' + this.config.server + ':' + this.config.options.port);
+
+          this.sendPreLogin();
+
+          this.transitionTo(this.STATE.SENT_PRELOGIN);
+          const preloginResponse = await this.readPreloginResponse(signal);
+          await this.performTlsNegotiation(preloginResponse, signal);
+
+          this.sendLogin7Packet();
+
+          try {
+            const { authentication } = this.config;
+            switch (authentication.type) {
+              case 'token-credential':
+              case 'azure-active-directory-password':
+              case 'azure-active-directory-msi-vm':
+              case 'azure-active-directory-msi-app-service':
+              case 'azure-active-directory-service-principal-secret':
+              case 'azure-active-directory-default':
+                this.transitionTo(this.STATE.SENT_LOGIN7_WITH_FEDAUTH);
+                this.routingData = await this.performSentLogin7WithFedAuth(signal);
+                break;
+              case 'ntlm':
+                this.transitionTo(this.STATE.SENT_LOGIN7_WITH_NTLM);
+                this.routingData = await this.performSentLogin7WithNTLMLogin(signal);
+                break;
+              default:
+                this.transitionTo(this.STATE.SENT_LOGIN7_WITH_STANDARD_LOGIN);
+                this.routingData = await this.performSentLogin7WithStandardLogin(signal);
+                break;
+            }
+          } catch (err: any) {
+            if (isTransientError(err)) {
+              this.debug.log('Initiating retry on transient error');
+              this.transitionTo(this.STATE.TRANSIENT_FAILURE_RETRY);
+              return await this.performTransientFailureRetry();
+            }
+
+            throw err;
+          }
+
+          // If routing data is present, we need to re-route the connection
+          if (this.routingData) {
+            this.transitionTo(this.STATE.REROUTING);
+            return await this.performReRouting();
+          }
+
+          this.transitionTo(this.STATE.LOGGED_IN_SENDING_INITIAL_SQL);
+          await this.performLoggedInSendingInitialSql(signal);
+        } finally {
+          socket.removeListener('error', onError);
+          socket.removeListener('close', onClose);
+          socket.removeListener('end', onEnd);
+        }
+      } catch (err) {
+        socket.destroy();
+
+        throw err;
+      }
+
+      socket.on('error', this._onSocketError);
+      socket.on('close', this._onSocketClose);
+      socket.on('end', this._onSocketEnd);
+
+      this.transitionTo(this.STATE.LOGGED_IN);
+    } finally {
+      clearTimeout(connectTimer);
     }
   }
 
   /**
    * @private
    */
-  cleanupConnection(cleanupType: typeof CLEANUP_TYPE[keyof typeof CLEANUP_TYPE]) {
+  cleanupConnection() {
     if (!this.closed) {
-      this.clearConnectTimer();
-      this.clearRequestTimer();
-      this.clearRetryTimer();
+      this.releaseRequestController();
+      this.clearCancelTimer();
       this.closeConnection();
-      if (cleanupType === CLEANUP_TYPE.REDIRECT) {
-        this.emit('rerouting');
-      } else if (cleanupType !== CLEANUP_TYPE.RETRY) {
-        process.nextTick(() => {
-          this.emit('end');
-        });
-      }
 
+      process.nextTick(() => {
+        this.emit('end');
+      });
+
+      // Mark the connection as closed and detach the active request
+      // before invoking its callback, so that a callback that synchronously
+      // calls `close` does not re-enter this cleanup logic.
       const request = this.request;
-      if (request) {
-        const err = new RequestError('Connection closed before request completed.', 'ECLOSE');
-        request.callback(err);
-        this.request = undefined;
-      }
-
+      this.request = undefined;
+      this.attentionSent = false;
       this.closed = true;
-      this.loginError = undefined;
+
+      if (request) {
+        request.callback(new RequestError('Connection closed before request completed.', 'ECLOSE'));
+      }
     }
   }
 
@@ -1994,40 +2334,101 @@ class Connection extends EventEmitter {
     return new TokenStreamParser(message, this.debug, handler, this.config.options);
   }
 
-  connectOnPort(port: number, multiSubnetFailover: boolean, signal: AbortSignal) {
+  async wrapWithTls(socket: net.Socket, signal: AbortSignal): Promise<tls.TLSSocket> {
+    signal.throwIfAborted();
+
+    const secureContext = tls.createSecureContext(this.secureContextOptions);
+    // If connect to an ip address directly,
+    // need to set the servername to an empty string
+    // if the user has not given a servername explicitly
+    const serverName = !net.isIP(this.config.server) ? this.config.server : '';
+    const encryptOptions = {
+      host: this.config.server,
+      socket: socket,
+      ALPNProtocols: ['tds/8.0'],
+      secureContext: secureContext,
+      servername: this.config.options.serverName ? this.config.options.serverName : serverName,
+    };
+
+    const { promise, resolve, reject } = Promise.withResolvers<tls.TLSSocket>();
+    const encryptsocket = tls.connect(encryptOptions);
+
+    try {
+      const onAbort = () => { reject(signal.reason); };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      try {
+        const onError = reject;
+        const onConnect = () => {
+          // Without this, Node's TLS layer is free to coalesce multiple back-to-back
+          // TDS packet writes into a single, larger TLS record. The non-strict `startTls`
+          // path (message-io.ts) caps max send fragment to the TDS packet size for the
+          // same reason; `wrapWithTls` (TDS 8.0 / encrypt: "strict") must match it.
+          //
+          // Without this fix, a LOGIN7 spanning multiple TDS packets (e.g. any FedAuth
+          // login carrying an Entra ID access token, which routinely exceeds one 4KB
+          // packet) reliably fails with ECONNRESET against Azure SQL once TLS is
+          // negotiated but before LOGINACK — see
+          // https://github.com/tediousjs/tedious/issues/1182. Single-packet logins
+          // (e.g. plain SQL auth with short credentials) are unaffected either way,
+          // which is why this bug reads as "FedAuth-specific" until you look closer.
+          //
+          // `setMaxSendFragment` silently no-ops for values outside 512-16384, so a
+          // `packetSize` above that (e.g. 32767, commonly used for bulk load) has to be
+          // clamped or it would leave the cap unset and reintroduce the bug it fixes.
+          encryptsocket.setMaxSendFragment(Math.min(this.config.options.packetSize, MessageIO.MAX_TLS_SEND_FRAGMENT_SIZE));
+          resolve(encryptsocket);
+        };
+
+        encryptsocket.once('error', onError);
+        encryptsocket.once('secureConnect', onConnect);
+
+        try {
+          return await promise;
+        } finally {
+          encryptsocket.removeListener('error', onError);
+          encryptsocket.removeListener('secureConnect', onConnect);
+        }
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    } catch (err: any) {
+      encryptsocket.destroy();
+
+      throw err;
+    }
+  }
+
+  async connectOnPort(port: number, multiSubnetFailover: boolean, signal: AbortSignal, customConnector?: () => Promise<net.Socket>) {
     const connectOpts = {
       host: this.routingData ? this.routingData.server : this.config.server,
       port: this.routingData ? this.routingData.port : port,
       localAddress: this.config.options.localAddress
     };
 
-    const connect = multiSubnetFailover ? connectInParallel : connectInSequence;
+    const connect = customConnector || (multiSubnetFailover ? connectInParallel : connectInSequence);
 
-    connect(connectOpts, dns.lookup, signal).then((socket) => {
-      process.nextTick(() => {
-        socket.on('error', (error) => { this.socketError(error); });
-        socket.on('close', () => { this.socketClose(); });
-        socket.on('end', () => { this.socketEnd(); });
-        socket.setKeepAlive(true, KEEP_ALIVE_INITIAL_DELAY);
+    let socket = await connect(connectOpts, dns.lookup, signal);
 
-        this.messageIo = new MessageIO(socket, this.config.options.packetSize, this.debug);
-        this.messageIo.on('secure', (cleartext) => { this.emit('secure', cleartext); });
+    // Disable Nagle's algorithm. Messages are written as complete packets,
+    // so there is nothing for it to batch up - it only holds back the last
+    // packet of a message that spans several packets until the previous ones
+    // were acknowledged, which the server's delayed acknowledgements stall
+    // for ~40ms.
+    socket.setNoDelay(true);
 
-        this.socket = socket;
+    if (this.config.options.encrypt === 'strict') {
+      try {
+        // Wrap the socket with TLS for TDS 8.0
+        socket = await this.wrapWithTls(socket, signal);
+      } catch (err) {
+        socket.end();
 
-        this.closed = false;
-        this.debug.log('connected to ' + this.config.server + ':' + this.config.options.port);
-
-        this.sendPreLogin();
-        this.transitionTo(this.STATE.SENT_PRELOGIN);
-      });
-    }, (err) => {
-      if (err.name === 'AbortError') {
-        return;
+        throw err;
       }
+    }
 
-      process.nextTick(() => { this.socketError(err); });
-    });
+    return socket;
   }
 
   /**
@@ -2037,18 +2438,6 @@ class Connection extends EventEmitter {
     if (this.socket) {
       this.socket.destroy();
     }
-  }
-
-  /**
-   * @private
-   */
-  createConnectTimer() {
-    const controller = new AbortController();
-    this.connectTimer = setTimeout(() => {
-      controller.abort();
-      this.connectTimeout();
-    }, this.config.options.connectTimeout);
-    return controller.signal;
   }
 
   /**
@@ -2081,27 +2470,6 @@ class Connection extends EventEmitter {
   /**
    * @private
    */
-  createRetryTimer() {
-    this.clearRetryTimer();
-    this.retryTimer = setTimeout(() => {
-      this.retryTimeout();
-    }, this.config.options.connectionRetryInterval);
-  }
-
-  /**
-   * @private
-   */
-  connectTimeout() {
-    const message = `Failed to connect to ${this.config.server}${this.config.options.port ? `:${this.config.options.port}` : `\\${this.config.options.instanceName}`} in ${this.config.options.connectTimeout}ms`;
-    this.debug.log(message);
-    this.emit('connect', new ConnectionError(message, 'ETIMEOUT'));
-    this.connectTimer = undefined;
-    this.dispatchEvent('connectTimeout');
-  }
-
-  /**
-   * @private
-   */
   cancelTimeout() {
     const message = `Failed to cancel request in ${this.config.options.cancelTimeout}ms`;
     this.debug.log(message);
@@ -2114,29 +2482,52 @@ class Connection extends EventEmitter {
   requestTimeout() {
     this.requestTimer = undefined;
     const request = this.request!;
-    request.cancel();
+
     const timeout = (request.timeout !== undefined) ? request.timeout : this.config.options.requestTimeout;
     const message = 'Timeout: Request failed to complete in ' + timeout + 'ms';
-    request.error = new RequestError(message, 'ETIMEOUT');
+
+    // A request that was canceled already, e.g. via `cancel()` or an abort
+    // signal, keeps the error of that cancellation.
+    this.abortRequest(new RequestError(message, 'ETIMEOUT'));
   }
 
   /**
+   * Cancel the execution of the current request, which then completes with
+   * the given error - unless it was canceled already, in which case it keeps
+   * the error of that cancellation.
+   *
    * @private
    */
-  retryTimeout() {
-    this.retryTimer = undefined;
-    this.emit('retry');
-    this.transitionTo(this.STATE.CONNECTING);
-  }
-
-  /**
-   * @private
-   */
-  clearConnectTimer() {
-    if (this.connectTimer) {
-      clearTimeout(this.connectTimer);
-      this.connectTimer = undefined;
+  abortRequest(error: Error, markRequestCanceled = true) {
+    const controller = this.requestController;
+    if (controller === undefined || controller.signal.aborted) {
+      return;
     }
+
+    controller.abort(error);
+
+    // Mark the request as canceled, as `cancel()` does, if it was canceled
+    // otherwise, e.g. by its request timeout. This makes its token handlers
+    // discard the rest of the response.
+    if (markRequestCanceled) {
+      this.request?.cancel();
+    }
+  }
+
+  /**
+   * Stop canceling the execution of the current request, once it completed:
+   * clear its request timer, and remove the listeners on its `cancel` event
+   * and on its abort signal. Nothing can abort the released controller after
+   * that, so the listeners on its signal are left to be garbage collected
+   * with it.
+   *
+   * @private
+   */
+  releaseRequestController() {
+    this.clearRequestTimer();
+    this.removeRequestCancelListeners?.();
+    this.removeRequestCancelListeners = undefined;
+    this.requestController = undefined;
   }
 
   /**
@@ -2156,16 +2547,6 @@ class Connection extends EventEmitter {
     if (this.requestTimer) {
       clearTimeout(this.requestTimer);
       this.requestTimer = undefined;
-    }
-  }
-
-  /**
-   * @private
-   */
-  clearRetryTimer() {
-    if (this.retryTimer) {
-      clearTimeout(this.retryTimer);
-      this.retryTimer = undefined;
     }
   }
 
@@ -2219,17 +2600,22 @@ class Connection extends EventEmitter {
   /**
    * @private
    */
-  socketError(error: Error) {
+  wrapSocketError(error: Error): ConnectionError {
     if (this.state === this.STATE.CONNECTING || this.state === this.STATE.SENT_TLSSSLNEGOTIATION) {
-      const message = `Failed to connect to ${this.config.server}:${this.config.options.port} - ${error.message}`;
-      this.debug.log(message);
-      this.emit('connect', new ConnectionError(message, 'ESOCKET'));
+      const hostPostfix = this.config.options.port ? `:${this.config.options.port}` : `\\${this.config.options.instanceName}`;
+      // If we have routing data stored, this connection has been redirected
+      const server = this.routingData ? this.routingData.server : this.config.server;
+      const port = this.routingData ? `:${this.routingData.port}` : hostPostfix;
+      // Grab the target host from the connection configuration, and from a redirect message
+      // otherwise, leave the message empty.
+      const routingMessage = this.routingData ? ` (redirected from ${this.config.server}${hostPostfix})` : '';
+      const message = `Failed to connect to ${server}${port}${routingMessage} - ${error.message}`;
+
+      return new ConnectionError(message, 'ESOCKET', { cause: error });
     } else {
       const message = `Connection lost - ${error.message}`;
-      this.debug.log(message);
-      this.emit('error', new ConnectionError(message, 'ESOCKET'));
+      return new ConnectionError(message, 'ESOCKET', { cause: error });
     }
-    this.dispatchEvent('socketError', error);
   }
 
   /**
@@ -2240,7 +2626,11 @@ class Connection extends EventEmitter {
     if (this.state !== this.STATE.FINAL) {
       const error: ErrorWithCode = new Error('socket hang up');
       error.code = 'ECONNRESET';
-      this.socketError(error);
+
+      this.dispatchEvent('socketError', error);
+      process.nextTick(() => {
+        this.emit('error', this.wrapSocketError(error));
+      });
     }
   }
 
@@ -2249,29 +2639,20 @@ class Connection extends EventEmitter {
    */
   socketClose() {
     this.debug.log('connection to ' + this.config.server + ':' + this.config.options.port + ' closed');
-    if (this.state === this.STATE.REROUTING) {
-      this.debug.log('Rerouting to ' + this.routingData!.server + ':' + this.routingData!.port);
-
-      this.dispatchEvent('reconnect');
-    } else if (this.state === this.STATE.TRANSIENT_FAILURE_RETRY) {
-      const server = this.routingData ? this.routingData.server : this.config.server;
-      const port = this.routingData ? this.routingData.port : this.config.options.port;
-      this.debug.log('Retry after transient failure connecting to ' + server + ':' + port);
-
-      this.dispatchEvent('retry');
-    } else {
-      this.transitionTo(this.STATE.FINAL);
-    }
+    this.transitionTo(this.STATE.FINAL);
+    this.cleanupConnection();
   }
 
   /**
    * @private
    */
   sendPreLogin() {
-    const [ , major, minor, build ] = /^(\d+)\.(\d+)\.(\d+)/.exec(version) ?? [ '0.0.0', '0', '0', '0' ];
-
+    const [, major, minor, build] = /^(\d+)\.(\d+)\.(\d+)/.exec(version) ?? ['0.0.0', '0', '0', '0'];
     const payload = new PreloginPayload({
-      encrypt: this.config.options.encrypt,
+      // If encrypt setting is set to 'strict', then we should have already done the encryption before calling
+      // this function. Therefore, the encrypt will be set to false here.
+      // Otherwise, we will set encrypt here based on the encrypt Boolean value from the configuration.
+      encrypt: typeof this.config.options.encrypt === 'boolean' && this.config.options.encrypt,
       version: { major: Number(major), minor: Number(minor), build: Number(build), subbuild: 0 }
     });
 
@@ -2285,6 +2666,10 @@ class Connection extends EventEmitter {
    * @private
    */
   sendLogin7Packet() {
+    // A new login attempt (e.g. after a transient failure or rerouting)
+    // negotiates vector support from scratch.
+    this.vectorSupportVersion = 0;
+
     const payload = new Login7Payload({
       tdsVersion: versions[this.config.options.tdsVersion],
       packetSize: this.config.options.packetSize,
@@ -2294,6 +2679,11 @@ class Connection extends EventEmitter {
       clientTimeZone: new Date().getTimezoneOffset(),
       clientLcid: 0x00000409
     });
+
+    this.loginVectorSupportVersion = this.requestedVectorSupportVersion();
+    if (this.loginVectorSupportVersion > 0) {
+      payload.vectorSupportVersion = this.loginVectorSupportVersion;
+    }
 
     const { authentication } = this.config;
     switch (authentication.type) {
@@ -2313,6 +2703,7 @@ class Connection extends EventEmitter {
         };
         break;
 
+      case 'token-credential':
       case 'azure-active-directory-msi-vm':
       case 'azure-active-directory-default':
       case 'azure-active-directory-msi-app-service':
@@ -2334,7 +2725,9 @@ class Connection extends EventEmitter {
     }
 
     payload.hostname = this.config.options.workstationId || os.hostname();
-    payload.serverName = this.routingData ? this.routingData.server : this.config.server;
+    payload.serverName = this.routingData ?
+      `${this.routingData.server}${this.routingData.instance ? '\\' + this.routingData.instance : ''}` :
+      this.config.server;
     payload.appName = this.config.options.appName || 'Tedious';
     payload.libraryName = libraryName;
     payload.language = this.config.options.language;
@@ -2363,8 +2756,6 @@ class Connection extends EventEmitter {
     offset = data.writeUInt32LE(accessTokenLen, offset);
     data.write(token, offset, 'ucs2');
     this.messageIo.sendMessage(TYPE.FEDAUTH_TOKEN, data);
-    // sent the fedAuth token message, the rest is similar to standard login 7
-    this.transitionTo(this.STATE.SENT_LOGIN7_WITH_STANDARD_LOGIN);
   }
 
   /**
@@ -2474,44 +2865,125 @@ class Connection extends EventEmitter {
   }
 
   /**
-   * @private
-   */
-  processedInitialSql() {
-    this.clearConnectTimer();
-    this.emit('connect');
-  }
-
-  /**
-   * Execute the SQL batch represented by [[Request]].
-   * There is no param support, and unlike [[Request.execSql]],
+   * Execute the SQL batch represented by {@link Request}.
+   * There is no param support, and unlike {@link execSql},
    * it is not likely that SQL Server will reuse the execution plan it generates for the SQL.
    *
-   * In almost all cases, [[Request.execSql]] will be a better choice.
+   * In almost all cases, {@link execSql} will be a better choice.
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    */
-  execSqlBatch(request: Request) {
-    this.makeRequest(request, TYPE.SQL_BATCH, new SqlBatchPayload(request.sqlTextOrProcedure!, this.currentTransactionDescriptor(), this.config.options));
+  execSqlBatch(request: Request): void
+
+  /**
+   * Execute the SQL batch represented by {@link Request}, with the given
+   * options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  execSqlBatch(request: Request, options?: ExecutionOptions): void
+
+  execSqlBatch(request: Request, options?: ExecutionOptions) {
+    this.makeRequest(request, TYPE.SQL_BATCH, new SqlBatchPayload(request.sqlTextOrProcedure!, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
-   *  Execute the SQL represented by [[Request]].
+   * @private
+   */
+  resolveRequestParameter(parameter: Parameter): ResolvedParameter {
+    return resolveParameter(parameter, this.databaseCollation, this.config.options);
+  }
+
+  /**
+   * The VECTORSUPPORT version requested at login: the version selected with
+   * `vectorTypeSupport`, or `0` if vector support is not requested.
+   * Feature extensions require TDS 7.4, and `float16` vectors require
+   * `Float16Array`.
+   *
+   * @private
+   */
+  requestedVectorSupportVersion(): number {
+    if (versions[this.config.options.tdsVersion] < versions['7_4']) {
+      return 0;
+    }
+
+    const version = VECTOR_TYPE_SUPPORT_VERSIONS[this.config.options.vectorTypeSupport];
+    return float16ArraySupported() ? version : Math.min(version, VECTOR_SUPPORT_VERSION.V1);
+  }
+
+  /**
+   * Returns an error if any of the given types is a vector type that can not
+   * be sent on this connection because the required vector support was not
+   * negotiated, and `undefined` otherwise. A vector type's required version
+   * depends on its base type.
+   *
+   * @private
+   */
+  checkVectorSupport(types: Iterable<VectorTypeUse>): RequestError | undefined {
+    let required = 0;
+    for (const usage of types) {
+      if (usage != null) {
+        required = Math.max(required, requiredVectorSupportVersion(usage.type, usage.baseType));
+      }
+    }
+
+    if (required <= this.vectorSupportVersion) {
+      return undefined;
+    }
+
+    let message;
+    const option = this.config.options.vectorTypeSupport;
+    if (versions[this.config.options.tdsVersion] < versions['7_4']) {
+      message = 'Vector support was not negotiated with the server because the TDS version in use (`' + this.config.options.tdsVersion + '`) is lower than `7_4`. `TYPES.Vector` requires TDS version `7_4`.';
+    } else if (option === 'off') {
+      message = 'Vector support is disabled. Set the `vectorTypeSupport` connection option to `\'v1\'` or `\'v2\'` to use `TYPES.Vector`.';
+    } else if (VECTOR_TYPE_SUPPORT_VERSIONS[option] < required) {
+      message = 'The `vectorTypeSupport` connection option (`\'' + option + '\'`) does not include `float16` vectors. Set it to `\'v2\'` to use `float16` vectors.';
+    } else if (this.requestedVectorSupportVersion() < required) {
+      message = '`float16` vectors require Float16Array, which is not available in this version of Node.js. Use Node.js 24 or later.';
+    } else if (this.vectorSupportVersion === 0) {
+      message = 'The server does not support the `vector` data type. `TYPES.Vector` requires SQL Server 2025 (or newer), Azure SQL Database, Azure SQL Managed Instance or SQL database in Microsoft Fabric.';
+    } else {
+      message = 'The server only supports vector support version ' + this.vectorSupportVersion + ', which does not include `float16` vectors. `float16` vectors require version ' + required + '.';
+    }
+
+    return new RequestError(message, 'EVECTORNOTSUPPORTED');
+  }
+
+  /**
+   *  Execute the SQL represented by {@link Request}.
    *
    * As `sp_executesql` is used to execute the SQL, if the same SQL is executed multiples times
    * using this function, the SQL Server query optimizer is likely to reuse the execution plan it generates
    * for the first execution. This may also result in SQL server treating the request like a stored procedure
-   * which can result in the [[Event_doneInProc]] or [[Event_doneProc]] events being emitted instead of the
-   * [[Event_done]] event you might expect. Using [[execSqlBatch]] will prevent this from occurring but may have a negative performance impact.
+   * which can result in the {@link Request.on | `doneInProc`} or {@link Request.on | `doneProc`} events being emitted instead of the
+   * {@link Request.on | `done`} event you might expect. Using {@link execSqlBatch} will prevent this from occurring but may have a negative performance impact.
    *
    * Beware of the way that scoping rules apply, and how they may [affect local temp tables](http://weblogs.sqlteam.com/mladenp/archive/2006/11/03/17197.aspx)
-   * If you're running in to scoping issues, then [[execSqlBatch]] may be a better choice.
+   * If you're running in to scoping issues, then {@link execSqlBatch} may be a better choice.
    * See also [issue #24](https://github.com/pekim/tedious/issues/24)
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    */
-  execSql(request: Request) {
+  execSql(request: Request): void
+
+  /**
+   * Execute the SQL represented by {@link Request}, with the given options
+   * for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  execSql(request: Request, options?: ExecutionOptions): void
+
+  execSql(request: Request, options?: ExecutionOptions) {
     try {
-      request.validateParameters(this.databaseCollation);
+      request.validateParameters(this.databaseCollation, this.config.options);
     } catch (error: any) {
       request.error = error;
 
@@ -2523,9 +2995,9 @@ class Connection extends EventEmitter {
       return;
     }
 
-    const parameters: Parameter[] = [];
+    const parameters: ResolvedParameter[] = [];
 
-    parameters.push({
+    parameters.push(this.resolveRequestParameter({
       type: TYPES.NVarChar,
       name: 'statement',
       value: request.sqlTextOrProcedure,
@@ -2533,10 +3005,10 @@ class Connection extends EventEmitter {
       length: undefined,
       precision: undefined,
       scale: undefined
-    });
+    }));
 
     if (request.parameters.length) {
-      parameters.push({
+      parameters.push(this.resolveRequestParameter({
         type: TYPES.NVarChar,
         name: 'params',
         value: request.makeParamsParameter(request.parameters),
@@ -2544,18 +3016,28 @@ class Connection extends EventEmitter {
         length: undefined,
         precision: undefined,
         scale: undefined
-      });
+      }));
 
-      parameters.push(...request.parameters);
+      parameters.push(...request.resolvedParameters);
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload('sp_executesql', parameters, this.currentTransactionDescriptor(), this.config.options, this.databaseCollation));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_ExecuteSql, parameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
    * Creates a new BulkLoad instance.
    *
-   * @param table The name of the table to bulk-insert into.
+   * `table` is inserted into the generated SQL as-is, so it can be any T-SQL
+   * table reference, like `MyTable`, `dbo.MyTable`, `[my schema].[my table]` or
+   * `#tempTable`. Because it is not quoted or escaped, never build it from
+   * untrusted input. If a name can contain special characters, quote each part
+   * yourself as a delimited identifier, doubling any `]` (e.g. `[my]]table]`).
+   *
+   * The same applies to the column names used as keys of `options.order`.
+   * Column names passed to {@link BulkLoad.addColumn} are quoted and escaped
+   * by tedious.
+   *
+   * @param table The T-SQL reference of the table to bulk-insert into. It is used as-is, without quoting or escaping.
    * @param options A set of bulk load options.
    */
   newBulkLoad(table: string, callback: BulkLoadCallback): BulkLoad
@@ -2577,7 +3059,7 @@ class Connection extends EventEmitter {
   }
 
   /**
-   * Execute a [[BulkLoad]].
+   * Execute a {@link BulkLoad}.
    *
    * ```js
    * // We want to perform a bulk load into a table with the following format:
@@ -2592,7 +3074,7 @@ class Connection extends EventEmitter {
    * // otherwise the bulk load will fail.
    * bulkLoad.addColumn('first_name', TYPES.NVarchar, { nullable: false });
    * bulkLoad.addColumn('last_name', TYPES.NVarchar, { nullable: false });
-   * bulkLoad.addColumn('date_of_birth', TYPES.Date, { nullable: false });
+   * bulkLoad.addColumn('day_of_birth', TYPES.Date, { nullable: false });
    *
    * // Execute a bulk load with a predefined list of rows.
    * //
@@ -2606,52 +3088,80 @@ class Connection extends EventEmitter {
    * ]);
    * ```
    *
-   * @param bulkLoad A previously created [[BulkLoad]].
-   * @param rows A [[Iterable]] or [[AsyncIterable]] that contains the rows that should be bulk loaded.
+   * ### The row source
+   *
+   * The connection owns `rows` from this call on, the way a `for await`
+   * loop owns what it iterates. The first row is requested right away,
+   * the rest once the server has accepted the bulk load, and the source
+   * is closed through its iterator's `return()` whenever the bulk load
+   * does not run to completion: a row failed, the bulk load was canceled,
+   * the server rejected the `INSERT BULK` statement, or the connection
+   * was lost. For a Node.js stream that destroys the stream. A read that
+   * is still pending in the source cannot be interrupted; the source is
+   * closed once it has settled.
+   *
+   * An async generator that acquires what it reads from once it is
+   * started therefore releases it on every path, through its `finally`:
+   *
+   * ```js
+   * async function* employees() {
+   *   const file = await fs.promises.open('employees.csv');
+   *   try {
+   *     for await (const line of file.readLines()) {
+   *       const [first_name, last_name, day_of_birth] = line.split(',');
+   *       yield { first_name, last_name, day_of_birth: new Date(day_of_birth) };
+   *     }
+   *   } finally {
+   *     await file.close();
+   *   }
+   * }
+   *
+   * connection.execBulkLoad(bulkLoad, employees());
+   * ```
+   *
+   * @param bulkLoad A previously created {@link BulkLoad}.
+   * @param rows A {@link Iterable} or {@link AsyncIterable} that contains the rows that should be bulk loaded.
    */
-  execBulkLoad(bulkLoad: BulkLoad, rows: AsyncIterable<unknown[] | { [columnName: string]: unknown }> | Iterable<unknown[] | { [columnName: string]: unknown }>): void
+  execBulkLoad(bulkLoad: BulkLoad, rows: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>): void
 
-  execBulkLoad(bulkLoad: BulkLoad, rows?: AsyncIterable<unknown[] | { [columnName: string]: unknown }> | Iterable<unknown[] | { [columnName: string]: unknown }>) {
+  /**
+   * Execute a {@link BulkLoad}, with the given options for this execution,
+   * e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param bulkLoad A previously created {@link BulkLoad}.
+   * @param rows A {@link Iterable} or {@link AsyncIterable} that contains the rows that should be bulk loaded.
+   * @param options Options of this execution.
+   */
+  execBulkLoad(bulkLoad: BulkLoad, rows: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>, options?: ExecutionOptions): void
+
+  execBulkLoad(bulkLoad: BulkLoad, rows?: AsyncIterable<BulkLoadRow> | Iterable<BulkLoadRow>, options?: ExecutionOptions) {
     bulkLoad.executionStarted = true;
 
-    if (rows) {
-      if (bulkLoad.streamingMode) {
-        throw new Error("Connection.execBulkLoad can't be called with a BulkLoad that was put in streaming mode.");
-      }
+    const signal = options?.signal;
 
-      if (bulkLoad.firstRowWritten) {
-        throw new Error("Connection.execBulkLoad can't be called with a BulkLoad that already has rows written to it.");
-      }
+    // Owns the row source from here on: the first row is requested now,
+    // the rest are read once the server has accepted the `INSERT BULK`
+    // statement, and the source is closed if that never happens.
+    const payload = new BulkLoadPayload(bulkLoad, rows ?? []);
 
-      const rowStream = Readable.from(rows);
-
-      // Destroy the packet transform if an error happens in the row stream,
-      // e.g. if an error is thrown from within a generator or stream.
-      rowStream.on('error', (err) => {
-        bulkLoad.rowToPacketTransform.destroy(err);
+    // Checked before the `INSERT BULK` statement is sent: once the server has
+    // accepted it, it expects the bulk load data.
+    const vectorError = this.state === this.STATE.LOGGED_IN && !bulkLoad.canceled && !signal?.aborted ? this.checkVectorSupport(bulkLoad.columns) : undefined;
+    if (vectorError) {
+      this.debug.log(vectorError.message);
+      payload.close();
+      bulkLoad.error = vectorError;
+      process.nextTick(() => {
+        bulkLoad.callback(vectorError);
       });
-
-      // Destroy the row stream if an error happens in the packet transform,
-      // e.g. if the bulk load is cancelled.
-      bulkLoad.rowToPacketTransform.on('error', (err) => {
-        rowStream.destroy(err);
-      });
-
-      rowStream.pipe(bulkLoad.rowToPacketTransform);
-    } else if (!bulkLoad.streamingMode) {
-      // If the bulkload was not put into streaming mode by the user,
-      // we end the rowToPacketTransform here for them.
-      //
-      // If it was put into streaming mode, it's the user's responsibility
-      // to end the stream.
-      bulkLoad.rowToPacketTransform.end();
+      return;
     }
 
     const onCancel = () => {
       request.cancel();
     };
-
-    const payload = new BulkLoadPayload(bulkLoad);
 
     const request = new Request(bulkLoad.getBulkInsertSql(), (error: (Error & { code?: string }) | null | undefined) => {
       bulkLoad.removeListener('cancel', onCancel);
@@ -2660,32 +3170,68 @@ class Connection extends EventEmitter {
         if (error.code === 'UNKNOWN') {
           error.message += ' This is likely because the schema of the BulkLoad does not match the schema of the table you are attempting to insert into.';
         }
+        payload.close();
         bulkLoad.error = error;
+
         bulkLoad.callback(error);
         return;
       }
 
-      this.makeRequest(bulkLoad, TYPE.BULK_LOAD, payload);
+      if (bulkLoad.canceled || this.state !== this.STATE.LOGGED_IN) {
+        // `makeRequest` completes a canceled bulk load, or one on a
+        // connection that is no longer logged in, without reading its
+        // payload.
+        payload.close();
+      }
+
+      this.makeRequest(bulkLoad, TYPE.BULK_LOAD, payload, signal);
     });
 
     bulkLoad.once('cancel', onCancel);
 
-    this.execSqlBatch(request);
+    // The signal is passed on to both requests a bulk load consists of, the
+    // `INSERT BULK` statement and the rows, so that, as for any other
+    // request, it is only listened to once `makeRequest` accepted the
+    // request. A bulk load that is rejected, e.g. because it is executed
+    // again while it is still in progress, is then not affected by its
+    // signal. If the signal is aborted already, the `INSERT BULK` statement
+    // is not sent, and its abort error completes the bulk load above.
+    this.execSqlBatch(request, { signal });
   }
 
   /**
    * Prepare the SQL represented by the request.
    *
    * The request can then be used in subsequent calls to
-   * [[execute]] and [[unprepare]]
+   * {@link execute} and {@link unprepare}
    *
-   * @param request A [[Request]] object representing the request.
-   *   Parameters only require a name and type. Parameter values are ignored.
+   * A VECTOR value can supply the dimensions and base type at preparation.
+   * The successful declaration is retained for subsequent executions,
+   * including NULL values; every value must match that declaration.
+   *
+   * @param request A {@link Request} object representing the request.
+   *   Non-VECTOR parameters only require a name and type; their values are ignored.
    */
-  prepare(request: Request) {
-    const parameters: Parameter[] = [];
+  prepare(request: Request): void
 
-    parameters.push({
+  /**
+   * Prepare the SQL represented by the request, with the given options for
+   * this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   *   Non-VECTOR parameters only require a name and type; their values are ignored.
+   *   VECTOR dimensions and base type are inferred from the value or supplied
+   *   explicitly through the parameter options.
+   * @param options Options of this execution.
+   */
+  prepare(request: Request, options?: ExecutionOptions): void
+
+  prepare(request: Request, options?: ExecutionOptions) {
+    const parameters: ResolvedParameter[] = [];
+
+    parameters.push(this.resolveRequestParameter({
       type: TYPES.Int,
       name: 'handle',
       value: undefined,
@@ -2693,19 +3239,38 @@ class Connection extends EventEmitter {
       length: undefined,
       precision: undefined,
       scale: undefined
-    });
+    }));
 
-    parameters.push({
+    const declaration: { error?: RequestError } = {};
+    const params = request.parameters.length ? request.makeParamsParameter(request.parameters, (error) => {
+      declaration.error = error;
+    }) : null;
+    if (declaration.error) {
+      const error = declaration.error;
+      if (this.request !== request) {
+        request.error = error;
+      }
+      const callback = this.request === request ? request.userCallback : request.callback;
+
+      process.nextTick(() => {
+        this.debug.log(error.message);
+        callback.call(request, error);
+      });
+
+      return;
+    }
+
+    parameters.push(this.resolveRequestParameter({
       type: TYPES.NVarChar,
       name: 'params',
-      value: request.parameters.length ? request.makeParamsParameter(request.parameters) : null,
+      value: params,
       output: false,
       length: undefined,
       precision: undefined,
       scale: undefined
-    });
+    }));
 
-    parameters.push({
+    parameters.push(this.resolveRequestParameter({
       type: TYPES.NVarChar,
       name: 'stmt',
       value: request.sqlTextOrProcedure,
@@ -2713,32 +3278,33 @@ class Connection extends EventEmitter {
       length: undefined,
       precision: undefined,
       scale: undefined
-    });
+    }));
 
-    request.preparing = true;
-    // TODO: We need to clean up this event handler, otherwise this leaks memory
-    request.on('returnValue', (name: string, value: any) => {
-      if (name === 'handle') {
-        request.handle = value;
-      } else {
-        request.error = new RequestError(`Tedious > Unexpected output parameter ${name} from sp_prepare`);
+    const vectorParameters = new Map<string, Pick<Parameter, 'length' | 'baseType'>>();
+    for (const parameter of request.parameters) {
+      if (parameter.type === TYPES.Vector) {
+        const { length, baseType } = this.resolveRequestParameter(parameter).data;
+        vectorParameters.set(parameter.name, { length, baseType });
       }
-    });
+    }
+    request.preparingVectorParameters = vectorParameters;
+    request.preparing = true;
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload('sp_prepare', parameters, this.currentTransactionDescriptor(), this.config.options, this.databaseCollation));
+    // The prepared statement's handle is stored by the `RequestTokenHandler`.
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Prepare, parameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
    * Release the SQL Server resources associated with a previously prepared request.
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    *   Parameters only require a name and type.
    *   Parameter values are ignored.
    */
   unprepare(request: Request) {
-    const parameters: Parameter[] = [];
+    const parameters: ResolvedParameter[] = [];
 
-    parameters.push({
+    parameters.push(this.resolveRequestParameter({
       type: TYPES.Int,
       name: 'handle',
       // TODO: Abort if `request.handle` is not set
@@ -2747,65 +3313,113 @@ class Connection extends EventEmitter {
       length: undefined,
       precision: undefined,
       scale: undefined
-    });
+    }));
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload('sp_unprepare', parameters, this.currentTransactionDescriptor(), this.config.options, this.databaseCollation));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Unprepare, parameters, this.currentTransactionDescriptor(), this.config.options));
   }
 
   /**
    * Execute previously prepared SQL, using the supplied parameters.
    *
-   * @param request A previously prepared [[Request]].
+   * @param request A previously prepared {@link Request}.
    * @param parameters  An object whose names correspond to the names of
-   *   parameters that were added to the [[Request]] before it was prepared.
+   *   parameters that were added to the {@link Request} before it was prepared.
    *   The object's values are passed as the parameters' values when the
    *   request is executed.
    */
-  execute(request: Request, parameters?: { [key: string]: unknown }) {
-    const executeParameters: Parameter[] = [];
+  execute(request: Request, parameters?: { [key: string]: unknown }): void
 
-    executeParameters.push({
+  /**
+   * Execute previously prepared SQL, using the supplied parameters, with the
+   * given options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A previously prepared {@link Request}.
+   * @param parameters  An object whose names correspond to the names of
+   *   parameters that were added to the {@link Request} before it was prepared.
+   *   The object's values are passed as the parameters' values when the
+   *   request is executed.
+   * @param options Options of this execution.
+   */
+  execute(request: Request, parameters?: { [key: string]: unknown }, options?: ExecutionOptions): void
+
+  execute(request: Request, parameters?: { [key: string]: unknown }, options?: ExecutionOptions) {
+    const executeParameters: ResolvedParameter[] = [];
+    let vectorValidationFailed = false;
+
+    executeParameters.push(this.resolveRequestParameter({
       type: TYPES.Int,
-      name: 'handle',
+      name: '',
       // TODO: Abort if `request.handle` is not set
       value: request.handle,
       output: false,
       length: undefined,
       precision: undefined,
       scale: undefined
-    });
+    }));
 
     try {
       for (let i = 0, len = request.parameters.length; i < len; i++) {
         const parameter = request.parameters[i];
 
-        executeParameters.push({
-          ...parameter,
-          value: parameter.type.validate(parameters ? parameters[parameter.name] : null, this.databaseCollation)
-        });
+        try {
+          executeParameters.push(this.resolveRequestParameter({
+            ...parameter,
+            ...(parameter.type === TYPES.Vector ? request.preparedVectorParameters.get(parameter.name) : undefined),
+            value: parameters ? parameters[parameter.name] : null
+          }));
+        } catch (error: any) {
+          if (parameter.type !== TYPES.Vector) {
+            throw error;
+          }
+          vectorValidationFailed = true;
+          throw new RequestError('Validation failed for parameter \'' + parameter.name + '\'. ' + error.message, 'EPARAM', { cause: error });
+        }
       }
     } catch (error: any) {
-      request.error = error;
+      const activeVectorExecution = vectorValidationFailed && this.request === request;
+      if (!activeVectorExecution) {
+        request.error = error;
+      }
+      const callback = request.userCallback;
 
       process.nextTick(() => {
         this.debug.log(error.message);
-        request.callback(error);
+        if (activeVectorExecution) {
+          callback.call(request, error);
+        } else {
+          request.callback(error);
+        }
       });
 
       return;
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload('sp_execute', executeParameters, this.currentTransactionDescriptor(), this.config.options, this.databaseCollation));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(Procedures.Sp_Execute, executeParameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
-   * Call a stored procedure represented by [[Request]].
+   * Call a stored procedure represented by {@link Request}.
    *
-   * @param request A [[Request]] object representing the request.
+   * @param request A {@link Request} object representing the request.
    */
-  callProcedure(request: Request) {
+  callProcedure(request: Request): void
+
+  /**
+   * Call a stored procedure represented by {@link Request}, with the given
+   * options for this execution, e.g. an abort signal to cancel it with.
+   *
+   * @experimental
+   *
+   * @param request A {@link Request} object representing the request.
+   * @param options Options of this execution.
+   */
+  callProcedure(request: Request, options?: ExecutionOptions): void
+
+  callProcedure(request: Request, options?: ExecutionOptions) {
     try {
-      request.validateParameters(this.databaseCollation);
+      request.validateParameters(this.databaseCollation, this.config.options);
     } catch (error: any) {
       request.error = error;
 
@@ -2817,7 +3431,7 @@ class Connection extends EventEmitter {
       return;
     }
 
-    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(request.sqlTextOrProcedure!, request.parameters, this.currentTransactionDescriptor(), this.config.options, this.databaseCollation));
+    this.makeRequest(request, TYPE.RPC_REQUEST, new RpcRequestPayload(request.sqlTextOrProcedure!, request.resolvedParameters, this.currentTransactionDescriptor(), this.config.options), options?.signal);
   }
 
   /**
@@ -2862,7 +3476,7 @@ class Connection extends EventEmitter {
   /**
    * Commit a transaction.
    *
-   * There should be an active transaction - that is, [[beginTransaction]]
+   * There should be an active transaction - that is, {@link beginTransaction}
    * should have been previously called.
    *
    * @param callback
@@ -2888,7 +3502,7 @@ class Connection extends EventEmitter {
   /**
    * Rollback a transaction.
    *
-   * There should be an active transaction - that is, [[beginTransaction]]
+   * There should be an active transaction - that is, {@link beginTransaction}
    * should have been previously called.
    *
    * @param callback
@@ -2914,7 +3528,7 @@ class Connection extends EventEmitter {
   /**
    * Set a savepoint within a transaction.
    *
-   * There should be an active transaction - that is, [[beginTransaction]]
+   * There should be an active transaction - that is, {@link beginTransaction}
    * should have been previously called.
    *
    * @param callback
@@ -2938,8 +3552,8 @@ class Connection extends EventEmitter {
    * Run the given callback after starting a transaction, and commit or
    * rollback the transaction afterwards.
    *
-   * This is a helper that employs [[beginTransaction]], [[commitTransaction]],
-   * [[rollbackTransaction]], and [[saveTransaction]] to greatly simplify the
+   * This is a helper that employs {@link beginTransaction}, {@link commitTransaction},
+   * {@link rollbackTransaction}, and {@link saveTransaction} to greatly simplify the
    * use of database transactions and automatically handle transaction nesting.
    *
    * @param cb
@@ -3011,72 +3625,151 @@ class Connection extends EventEmitter {
   /**
    * @private
    */
-  makeRequest(request: Request | BulkLoad, packetType: number, payload: (Iterable<Buffer> | AsyncIterable<Buffer>) & { toString: (indent?: string) => string }) {
+  makeRequest(request: Request | BulkLoad, packetType: number, payload: (Iterable<Buffer> | AsyncIterable<Buffer>) & { toString: (indent?: string) => string }, signal?: AbortSignal) {
+    // Clear any error left over from a previous execution of this request,
+    // even if the request is rejected before being sent.
+    request.error = undefined;
+
+    // Vector values can only be sent once vector support was negotiated.
+    const vectorError = payload instanceof RpcRequestPayload ? this.checkVectorSupport(parameterTypes(payload.parameters)) : undefined;
+
     if (this.state !== this.STATE.LOGGED_IN) {
       const message = 'Requests can only be made in the ' + this.STATE.LOGGED_IN.name + ' state, not the ' + this.state.name + ' state';
       this.debug.log(message);
       request.callback(new RequestError(message, 'EINVALIDSTATE'));
-    } else if (request.canceled) {
+      return;
+    }
+
+    // A request that was canceled before it was executed, or whose signal is
+    // aborted already, is not sent at all.
+    if (request.canceled) {
       process.nextTick(() => {
         request.callback(new RequestError('Canceled.', 'ECANCEL'));
       });
+      return;
+    }
+
+    if (signal?.aborted) {
+      const error = abortError(signal);
+      process.nextTick(() => {
+        request.callback(error);
+      });
+      return;
+    }
+
+    if (vectorError) {
+      this.debug.log(vectorError.message);
+      process.nextTick(() => {
+        request.callback(vectorError);
+      });
+      return;
+    }
+
+    if (packetType === TYPE.SQL_BATCH) {
+      this.isSqlBatch = true;
     } else {
-      if (packetType === TYPE.SQL_BATCH) {
-        this.isSqlBatch = true;
-      } else {
-        this.isSqlBatch = false;
+      this.isSqlBatch = false;
+    }
+
+    this.request = request;
+    this.attentionSent = false;
+    request.connection! = this;
+    request.rowCount! = 0;
+    request.rows! = [];
+    request.rst! = [];
+
+    // This execution is canceled by aborting its controller, with the error
+    // the request then completes with: by `cancel()`, by the request timeout
+    // (see `requestTimeout`), or by the execution's abort signal. The
+    // request's `cancel` event and the signal are only listened to once the
+    // request is accepted: a rejected execution must not affect the request,
+    // which might still be executing another time.
+    const controller = new AbortController();
+    this.requestController = controller;
+
+    const onCancel = () => {
+      // The request is canceled already, so it is not marked again: a
+      // rejected execution of it, started from another `cancel` listener,
+      // may have reset `canceled` in the meantime, and the `cancel` event
+      // must only be emitted once.
+      this.abortRequest(new RequestError('Canceled.', 'ECANCEL'), false);
+    };
+    const onSignalAbort = () => {
+      this.abortRequest(abortError(signal!));
+    };
+
+    request.once('cancel', onCancel);
+    signal?.addEventListener('abort', onSignalAbort, { once: true });
+    this.removeRequestCancelListeners = () => {
+      request.removeListener('cancel', onCancel);
+      signal?.removeEventListener('abort', onSignalAbort);
+    };
+
+    // Whether the request message was sent off in full.
+    let messageSent = false;
+
+    // This listener is registered before any other listener of the
+    // controller's signal (e.g. the `SentClientRequest` state's), and so
+    // always runs first. Those rely on `attentionSent` being set already.
+    controller.signal.addEventListener('abort', () => {
+      if (messageSent) {
+        // The server received the whole request message, so it has to be
+        // told to stop processing it with an attention message.
+        this.messageIo.sendMessage(TYPE.ATTENTION);
+        this.attentionSent = true;
+        this.createCancelTimer();
+        return;
       }
 
-      this.request = request;
-      request.connection! = this;
-      request.rowCount! = 0;
-      request.rows! = [];
-      request.rst! = [];
+      payloadStream.unpipe(message);
+      payloadStream.destroy();
 
-      const onCancel = () => {
-        payloadStream.unpipe(message);
-        payloadStream.destroy(new RequestError('Canceled.', 'ECANCEL'));
+      // The request error might already be set, e.g. if the payload
+      // stream errored before the cancellation.
+      request.error ??= controller.signal.reason;
 
-        // set the ignore bit and end the message.
-        message.ignore = true;
-        message.end();
+      // set the ignore bit and end the message.
+      message.ignore = true;
+      message.end();
 
-        if (request instanceof Request && request.paused) {
-          // resume the request if it was paused so we can read the remaining tokens
-          request.resume();
-        }
-      };
+      // The server responds to the ignored message like to any other
+      // request message. If that response never arrives (e.g. because
+      // the server has become unresponsive), the cancel timer ensures
+      // the canceled request still completes.
+      this.createCancelTimer();
 
-      request.once('cancel', onCancel);
+      if (request instanceof Request && request.paused) {
+        // resume the request if it was paused so we can read the remaining tokens
+        request.resume();
+      }
+    }, { once: true });
 
-      this.createRequestTimer();
+    this.createRequestTimer();
 
-      const message = new Message({ type: packetType, resetConnection: this.resetConnectionOnNextRequest });
-      this.messageIo.outgoingMessageStream.write(message);
-      this.transitionTo(this.STATE.SENT_CLIENT_REQUEST);
+    const message = new Message({ type: packetType, resetConnection: this.resetConnectionOnNextRequest });
+    this.messageIo.outgoingMessageStream.write(message);
+    this.transitionTo(this.STATE.SENT_CLIENT_REQUEST);
 
-      message.once('finish', () => {
-        request.removeListener('cancel', onCancel);
-        request.once('cancel', this._cancelAfterRequestSent);
+    message.once('finish', () => {
+      messageSent = true;
 
-        this.resetConnectionOnNextRequest = false;
-        this.debug.payload(function() {
-          return payload!.toString('  ');
-        });
+      this.resetConnectionOnNextRequest = false;
+      this.debug.payload(function() {
+        return payload!.toString('  ');
       });
+    });
 
-      const payloadStream = Readable.from(payload);
-      payloadStream.once('error', (error) => {
-        payloadStream.unpipe(message);
+    const payloadStream = Readable.from(payload);
+    payloadStream.once('error', (error) => {
+      payloadStream.unpipe(message);
 
-        // Only set a request error if no error was set yet.
-        request.error ??= error;
+      // Only set a request error if no error was set yet.
+      request.error ??= error;
 
-        message.ignore = true;
-        message.end();
-      });
-      payloadStream.pipe(message);
-    }
+      message.ignore = true;
+      message.end();
+    });
+    payloadStream.pipe(message);
   }
 
   /**
@@ -3136,22 +3829,350 @@ class Connection extends EventEmitter {
         return 'read committed';
     }
   }
-}
 
-let azureADPasswordClientIdDeprecationWarningEmitted = false;
-function emitAzureADPasswordClientIdDeprecationWarning() {
-  if (azureADPasswordClientIdDeprecationWarningEmitted) {
-    return;
+  /**
+   * @private
+   */
+  async performTlsNegotiation(preloginPayload: PreloginPayload, signal: AbortSignal) {
+    await withAbortRace(signal, async (signalAborted) => {
+      if (preloginPayload.fedAuthRequired === 1) {
+        this.fedAuthRequired = true;
+      }
+      if (this.config.options.encrypt === true && preloginPayload.encryptionString !== 'ON' && preloginPayload.encryptionString !== 'REQ') {
+        throw new ConnectionError("Server did not negotiate encryption, but the 'encrypt' config option is set to `true`. Set 'encrypt' to `false` to allow unencrypted connections.", 'EENCRYPT');
+      }
+
+      if ('strict' !== this.config.options.encrypt && (preloginPayload.encryptionString === 'ON' || preloginPayload.encryptionString === 'REQ')) {
+        if (!this.config.options.encrypt) {
+          throw new ConnectionError("Server requires encryption, set 'encrypt' config option to `true`.", 'EENCRYPT');
+        }
+
+        this.transitionTo(this.STATE.SENT_TLSSSLNEGOTIATION);
+        await Promise.race([
+          this.messageIo.startTls(this.secureContextOptions, this.config.options.serverName ? this.config.options.serverName : this.routingData?.server ?? this.config.server, this.config.options.trustServerCertificate).catch((err) => {
+            throw this.wrapSocketError(err);
+          }),
+          signalAborted
+        ]);
+      }
+    });
   }
 
-  azureADPasswordClientIdDeprecationWarningEmitted = true;
+  async readPreloginResponse(signal: AbortSignal): Promise<PreloginPayload> {
+    let messageBuffer = Buffer.alloc(0);
 
-  process.emitWarning(
-    'When using the `azure-active-directory-password` authentication method, please provide a value for the `clientId` option. ' +
-    'This option will be required in a future release.',
-    'DeprecationWarning',
-    Connection.prototype.on
-  );
+    await withAbortRace(signal, async (signalAborted) => {
+      const message = await Promise.race([
+        this.messageIo.readMessage().catch((err) => {
+          throw this.wrapSocketError(err);
+        }),
+        signalAborted
+      ]);
+
+      const iterator = message[Symbol.asyncIterator]();
+      try {
+        while (true) {
+          const { done, value } = await Promise.race([
+            iterator.next(),
+            signalAborted
+          ]);
+
+          if (done) {
+            break;
+          }
+
+          messageBuffer = Buffer.concat([messageBuffer, value]);
+        }
+      } finally {
+        if (iterator.return) {
+          await iterator.return();
+        }
+      }
+    });
+
+    const preloginPayload = new PreloginPayload(messageBuffer);
+    this.debug.payload(function() {
+      return preloginPayload.toString('  ');
+    });
+    return preloginPayload;
+  }
+
+  /**
+   * @private
+   */
+  async performReRouting() {
+    this.socket!.removeListener('error', this._onSocketError);
+    this.socket!.removeListener('close', this._onSocketClose);
+    this.socket!.removeListener('end', this._onSocketEnd);
+    this.socket!.destroy();
+
+    this.debug.log('connection to ' + this.config.server + ':' + this.config.options.port + ' closed');
+
+    this.emit('rerouting');
+    this.debug.log('Rerouting to ' + this.routingData!.server + ':' + this.routingData!.port);
+
+    // Attempt connecting to the rerouting target
+    this.transitionTo(this.STATE.CONNECTING);
+    await this.initialiseConnection();
+  }
+
+  /**
+   * @private
+   */
+  async performTransientFailureRetry() {
+    this.curTransientRetryCount++;
+
+    this.socket!.removeListener('error', this._onSocketError);
+    this.socket!.removeListener('close', this._onSocketClose);
+    this.socket!.removeListener('end', this._onSocketEnd);
+    this.socket!.destroy();
+
+    this.debug.log('connection to ' + this.config.server + ':' + this.config.options.port + ' closed');
+
+    const server = this.routingData ? this.routingData.server : this.config.server;
+    const port = this.routingData ? this.routingData.port : this.config.options.port;
+    this.debug.log('Retry after transient failure connecting to ' + server + ':' + port);
+
+    const closeSignal = this.closeController!.signal;
+    closeSignal.throwIfAborted();
+
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+
+    const onAbort = () => { reject(closeSignal.reason); };
+    closeSignal.addEventListener('abort', onAbort, { once: true });
+
+    const retryTimer = setTimeout(resolve, this.config.options.connectionRetryInterval);
+    try {
+      await promise;
+    } finally {
+      clearTimeout(retryTimer);
+      closeSignal.removeEventListener('abort', onAbort);
+    }
+
+    this.emit('retry');
+    this.transitionTo(this.STATE.CONNECTING);
+    await this.initialiseConnection();
+  }
+
+  /**
+   * @private
+   */
+  async performSentLogin7WithStandardLogin(signal: AbortSignal): Promise<RoutingData | undefined> {
+    return await withAbortRace(signal, async (signalAborted) => {
+      const message = await Promise.race([
+        this.messageIo.readMessage().catch((err) => {
+          throw this.wrapSocketError(err);
+        }),
+        signalAborted
+      ]);
+
+      const handler = new Login7TokenHandler(this);
+      const tokenStreamParser = this.createTokenStreamParser(message, handler);
+      // If the abort wins this race, the pending `once()` is left
+      // unobserved, and a parse error landing afterwards would reject it
+      // with nobody listening. Observe it so that cannot become an
+      // unhandled rejection (same idiom as `withAbortRace`).
+      const endOfMessage = once(tokenStreamParser, 'end');
+      endOfMessage.catch(() => {});
+      await Promise.race([
+        endOfMessage,
+        signalAborted
+      ]);
+
+      if (handler.loginAckReceived) {
+        return handler.routingData;
+      } else if (handler.loginError) {
+        throw handler.loginError;
+      } else {
+        throw new ConnectionError('Login failed.', 'ELOGIN');
+      }
+    });
+  }
+
+  /**
+   * @private
+   */
+  async performSentLogin7WithNTLMLogin(signal: AbortSignal): Promise<RoutingData | undefined> {
+    return await withAbortRace(signal, async (signalAborted) => {
+      while (true) {
+        const message = await Promise.race([
+          this.messageIo.readMessage().catch((err) => {
+            throw this.wrapSocketError(err);
+          }),
+          signalAborted
+        ]);
+
+        const handler = new Login7TokenHandler(this);
+        const tokenStreamParser = this.createTokenStreamParser(message, handler);
+        // If the abort wins this race, the pending `once()` is left
+        // unobserved, and a parse error landing afterwards would reject it
+        // with nobody listening. Observe it so that cannot become an
+        // unhandled rejection (same idiom as `withAbortRace`).
+        const endOfMessage = once(tokenStreamParser, 'end');
+        endOfMessage.catch(() => {});
+        await Promise.race([
+          endOfMessage,
+          signalAborted
+        ]);
+
+        if (handler.loginAckReceived) {
+          return handler.routingData;
+        } else if (this.ntlmpacket) {
+          const authentication = this.config.authentication as NtlmAuthentication;
+
+          const payload = new NTLMResponsePayload({
+            domain: authentication.options.domain,
+            userName: authentication.options.userName,
+            password: authentication.options.password,
+            ntlmpacket: this.ntlmpacket
+          });
+
+          this.messageIo.sendMessage(TYPE.NTLMAUTH_PKT, payload.data);
+          this.debug.payload(function() {
+            return payload.toString('  ');
+          });
+
+          this.ntlmpacket = undefined;
+        } else if (handler.loginError) {
+          throw handler.loginError;
+        } else {
+          throw new ConnectionError('Login failed.', 'ELOGIN');
+        }
+      }
+    });
+  }
+
+  /**
+   * @private
+   */
+  async performSentLogin7WithFedAuth(signal: AbortSignal): Promise<RoutingData | undefined> {
+    return await withAbortRace(signal, async (signalAborted) => {
+      const message = await Promise.race([
+        this.messageIo.readMessage().catch((err) => {
+          throw this.wrapSocketError(err);
+        }),
+        signalAborted
+      ]);
+
+      const handler = new Login7TokenHandler(this);
+      const tokenStreamParser = this.createTokenStreamParser(message, handler);
+      // If the abort wins this race, the pending `once()` is left
+      // unobserved, and a parse error landing afterwards would reject it
+      // with nobody listening. Observe it so that cannot become an
+      // unhandled rejection (same idiom as `withAbortRace`).
+      const endOfMessage = once(tokenStreamParser, 'end');
+      endOfMessage.catch(() => {});
+      await Promise.race([
+        endOfMessage,
+        signalAborted
+      ]);
+
+      if (handler.loginAckReceived) {
+        return handler.routingData;
+      }
+
+      const fedAuthInfoToken = handler.fedAuthInfoToken;
+
+      if (fedAuthInfoToken && fedAuthInfoToken.stsurl && fedAuthInfoToken.spn) {
+        /** Federated authentication configuration. */
+        const authentication = this.config.authentication as TokenCredentialAuthentication | AzureActiveDirectoryPasswordAuthentication | AzureActiveDirectoryMsiVmAuthentication | AzureActiveDirectoryMsiAppServiceAuthentication | AzureActiveDirectoryServicePrincipalSecret | AzureActiveDirectoryDefaultAuthentication;
+        /** Permission scope to pass to Entra ID when requesting an authentication token. */
+        const tokenScope = new URL('/.default', fedAuthInfoToken.spn).toString();
+
+        /** Instance of the token credential to use to authenticate to the resource. */
+        let credentials: TokenCredential;
+
+        switch (authentication.type) {
+          case 'token-credential':
+            credentials = authentication.options.credential;
+            break;
+          case 'azure-active-directory-password':
+            azureActiveDirectoryPasswordDeprecationWarning.emit();
+            credentials = new UsernamePasswordCredential(
+              authentication.options.tenantId ?? 'common',
+              authentication.options.clientId,
+              authentication.options.userName,
+              authentication.options.password
+            );
+            break;
+          case 'azure-active-directory-msi-vm':
+          case 'azure-active-directory-msi-app-service':
+            const msiArgs = authentication.options.clientId ? [authentication.options.clientId, {}] : [{}];
+            credentials = new ManagedIdentityCredential(...msiArgs);
+            break;
+          case 'azure-active-directory-default':
+            const args = authentication.options.clientId ? { managedIdentityClientId: authentication.options.clientId } : {};
+            credentials = new DefaultAzureCredential(args);
+            break;
+          case 'azure-active-directory-service-principal-secret':
+            credentials = new ClientSecretCredential(
+              authentication.options.tenantId,
+              authentication.options.clientId,
+              authentication.options.clientSecret
+            );
+            break;
+        }
+
+        /** Access token retrieved from Entra ID for the configured permission scope(s). */
+        let tokenResponse: AccessToken | null;
+
+        try {
+          tokenResponse = await Promise.race([
+            credentials.getToken(tokenScope),
+            signalAborted
+          ]);
+        } catch (err) {
+          signal.throwIfAborted();
+
+          throw new AggregateError(
+            [new ConnectionError('Security token could not be authenticated or authorized.', 'EFEDAUTH'), err]);
+        }
+
+        // Type guard the token value so that it is never null.
+        if (tokenResponse === null) {
+          throw new AggregateError(
+            [new ConnectionError('Security token could not be authenticated or authorized.', 'EFEDAUTH')]);
+        }
+
+        this.sendFedAuthTokenMessage(tokenResponse.token);
+        // sent the fedAuth token message, the rest is similar to standard login 7
+        this.transitionTo(this.STATE.SENT_LOGIN7_WITH_STANDARD_LOGIN);
+        return await this.performSentLogin7WithStandardLogin(signal);
+      } else if (handler.loginError) {
+        throw handler.loginError;
+      } else {
+        throw new ConnectionError('Login failed.', 'ELOGIN');
+      }
+    });
+  }
+
+  /**
+   * @private
+   */
+  async performLoggedInSendingInitialSql(signal: AbortSignal) {
+    await withAbortRace(signal, async (signalAborted) => {
+      this.sendInitialSql();
+
+      const message = await Promise.race([
+        this.messageIo.readMessage().catch((err) => {
+          throw this.wrapSocketError(err);
+        }),
+        signalAborted
+      ]);
+
+      const tokenStreamParser = this.createTokenStreamParser(message, new InitialSqlTokenHandler(this));
+      // If the abort wins this race, the pending `once()` is left
+      // unobserved, and a parse error landing afterwards would reject it
+      // with nobody listening. Observe it so that cannot become an
+      // unhandled rejection (same idiom as `withAbortRace`).
+      const endOfMessage = once(tokenStreamParser, 'end');
+      endOfMessage.catch(() => {});
+      await Promise.race([
+        endOfMessage,
+        signalAborted
+      ]);
+    });
+  }
 }
 
 function isTransientError(error: AggregateError | ConnectionError): boolean {
@@ -3171,401 +4192,46 @@ Connection.prototype.STATE = {
   },
   CONNECTING: {
     name: 'Connecting',
-    enter: function() {
-      this.initialiseConnection();
-    },
-    events: {
-      socketError: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      }
-    }
+    events: {}
   },
   SENT_PRELOGIN: {
     name: 'SentPrelogin',
-    enter: function() {
-      (async () => {
-        let messageBuffer = Buffer.alloc(0);
-
-        let message;
-        try {
-          message = await this.messageIo.readMessage();
-        } catch (err: any) {
-          return this.socketError(err);
-        }
-
-        for await (const data of message) {
-          messageBuffer = Buffer.concat([messageBuffer, data]);
-        }
-
-        const preloginPayload = new PreloginPayload(messageBuffer);
-        this.debug.payload(function() {
-          return preloginPayload.toString('  ');
-        });
-
-        if (preloginPayload.fedAuthRequired === 1) {
-          this.fedAuthRequired = true;
-        }
-
-        if (preloginPayload.encryptionString === 'ON' || preloginPayload.encryptionString === 'REQ') {
-          if (!this.config.options.encrypt) {
-            this.emit('connect', new ConnectionError("Server requires encryption, set 'encrypt' config option to true.", 'EENCRYPT'));
-            return this.close();
-          }
-
-          try {
-            this.transitionTo(this.STATE.SENT_TLSSSLNEGOTIATION);
-            await this.messageIo.startTls(this.secureContext, this.routingData?.server ?? this.config.server, this.config.options.trustServerCertificate);
-          } catch (err: any) {
-            return this.socketError(err);
-          }
-        }
-
-        this.sendLogin7Packet();
-
-        const { authentication } = this.config;
-
-        switch (authentication.type) {
-          case 'azure-active-directory-password':
-          case 'azure-active-directory-msi-vm':
-          case 'azure-active-directory-msi-app-service':
-          case 'azure-active-directory-service-principal-secret':
-          case 'azure-active-directory-default':
-            this.transitionTo(this.STATE.SENT_LOGIN7_WITH_FEDAUTH);
-            break;
-          case 'ntlm':
-            this.transitionTo(this.STATE.SENT_LOGIN7_WITH_NTLM);
-            break;
-          default:
-            this.transitionTo(this.STATE.SENT_LOGIN7_WITH_STANDARD_LOGIN);
-            break;
-        }
-      })().catch((err) => {
-        process.nextTick(() => {
-          throw err;
-        });
-      });
-    },
-    events: {
-      socketError: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      }
-    }
+    events: {}
   },
   REROUTING: {
     name: 'ReRouting',
-    enter: function() {
-      this.cleanupConnection(CLEANUP_TYPE.REDIRECT);
-    },
-    events: {
-      message: function() {
-      },
-      socketError: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      reconnect: function() {
-        this.transitionTo(this.STATE.CONNECTING);
-      }
-    }
+    events: {}
   },
   TRANSIENT_FAILURE_RETRY: {
     name: 'TRANSIENT_FAILURE_RETRY',
-    enter: function() {
-      this.curTransientRetryCount++;
-      this.cleanupConnection(CLEANUP_TYPE.RETRY);
-    },
-    events: {
-      message: function() {
-      },
-      socketError: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      retry: function() {
-        this.createRetryTimer();
-      }
-    }
+    events: {}
   },
   SENT_TLSSSLNEGOTIATION: {
     name: 'SentTLSSSLNegotiation',
-    events: {
-      socketError: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      }
-    }
+    events: {}
   },
   SENT_LOGIN7_WITH_STANDARD_LOGIN: {
     name: 'SentLogin7WithStandardLogin',
-    enter: function() {
-      (async () => {
-        let message;
-        try {
-          message = await this.messageIo.readMessage();
-        } catch (err: any) {
-          return this.socketError(err);
-        }
-
-        const handler = new Login7TokenHandler(this);
-        const tokenStreamParser = this.createTokenStreamParser(message, handler);
-
-        await once(tokenStreamParser, 'end');
-
-        if (handler.loginAckReceived) {
-          if (handler.routingData) {
-            this.routingData = handler.routingData;
-            this.transitionTo(this.STATE.REROUTING);
-          } else {
-            this.transitionTo(this.STATE.LOGGED_IN_SENDING_INITIAL_SQL);
-          }
-        } else if (this.loginError) {
-          if (isTransientError(this.loginError)) {
-            this.debug.log('Initiating retry on transient error');
-            this.transitionTo(this.STATE.TRANSIENT_FAILURE_RETRY);
-          } else {
-            this.emit('connect', this.loginError);
-            this.transitionTo(this.STATE.FINAL);
-          }
-        } else {
-          this.emit('connect', new ConnectionError('Login failed.', 'ELOGIN'));
-          this.transitionTo(this.STATE.FINAL);
-        }
-      })().catch((err) => {
-        process.nextTick(() => {
-          throw err;
-        });
-      });
-    },
-    events: {
-      socketError: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      }
-    }
+    events: {}
   },
   SENT_LOGIN7_WITH_NTLM: {
     name: 'SentLogin7WithNTLMLogin',
-    enter: function() {
-      (async () => {
-        while (true) {
-          let message;
-          try {
-            message = await this.messageIo.readMessage();
-          } catch (err: any) {
-            return this.socketError(err);
-          }
-
-          const handler = new Login7TokenHandler(this);
-          const tokenStreamParser = this.createTokenStreamParser(message, handler);
-
-          await once(tokenStreamParser, 'end');
-
-          if (handler.loginAckReceived) {
-            if (handler.routingData) {
-              this.routingData = handler.routingData;
-              return this.transitionTo(this.STATE.REROUTING);
-            } else {
-              return this.transitionTo(this.STATE.LOGGED_IN_SENDING_INITIAL_SQL);
-            }
-          } else if (this.ntlmpacket) {
-            const authentication = this.config.authentication as NtlmAuthentication;
-
-            const payload = new NTLMResponsePayload({
-              domain: authentication.options.domain,
-              userName: authentication.options.userName,
-              password: authentication.options.password,
-              ntlmpacket: this.ntlmpacket
-            });
-
-            this.messageIo.sendMessage(TYPE.NTLMAUTH_PKT, payload.data);
-            this.debug.payload(function() {
-              return payload.toString('  ');
-            });
-
-            this.ntlmpacket = undefined;
-          } else if (this.loginError) {
-            if (isTransientError(this.loginError)) {
-              this.debug.log('Initiating retry on transient error');
-              return this.transitionTo(this.STATE.TRANSIENT_FAILURE_RETRY);
-            } else {
-              this.emit('connect', this.loginError);
-              return this.transitionTo(this.STATE.FINAL);
-            }
-          } else {
-            this.emit('connect', new ConnectionError('Login failed.', 'ELOGIN'));
-            return this.transitionTo(this.STATE.FINAL);
-          }
-        }
-
-      })().catch((err) => {
-        process.nextTick(() => {
-          throw err;
-        });
-      });
-    },
-    events: {
-      socketError: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      }
-    }
+    events: {}
   },
   SENT_LOGIN7_WITH_FEDAUTH: {
-    name: 'SentLogin7Withfedauth',
-    enter: function() {
-      (async () => {
-        let message;
-        try {
-          message = await this.messageIo.readMessage();
-        } catch (err: any) {
-          return this.socketError(err);
-        }
-
-        const handler = new Login7TokenHandler(this);
-        const tokenStreamParser = this.createTokenStreamParser(message, handler);
-        await once(tokenStreamParser, 'end');
-        if (handler.loginAckReceived) {
-          if (handler.routingData) {
-            this.routingData = handler.routingData;
-            this.transitionTo(this.STATE.REROUTING);
-          } else {
-            this.transitionTo(this.STATE.LOGGED_IN_SENDING_INITIAL_SQL);
-          }
-
-          return;
-        }
-
-        const fedAuthInfoToken = handler.fedAuthInfoToken;
-
-        if (fedAuthInfoToken && fedAuthInfoToken.stsurl && fedAuthInfoToken.spn) {
-          const authentication = this.config.authentication as AzureActiveDirectoryPasswordAuthentication | AzureActiveDirectoryMsiVmAuthentication | AzureActiveDirectoryMsiAppServiceAuthentication | AzureActiveDirectoryServicePrincipalSecret | AzureActiveDirectoryDefaultAuthentication;
-          const tokenScope = new URL('/.default', fedAuthInfoToken.spn).toString();
-
-          let credentials;
-
-          switch (authentication.type) {
-            case 'azure-active-directory-password':
-              credentials = new UsernamePasswordCredential(
-                authentication.options.tenantId ?? 'common',
-                authentication.options.clientId,
-                authentication.options.userName,
-                authentication.options.password
-              );
-              break;
-            case 'azure-active-directory-msi-vm':
-            case 'azure-active-directory-msi-app-service':
-              const msiArgs = authentication.options.clientId ? [authentication.options.clientId, {}] : [{}];
-              credentials = new ManagedIdentityCredential(...msiArgs);
-              break;
-            case 'azure-active-directory-default':
-              const args = authentication.options.clientId ? { managedIdentityClientId: authentication.options.clientId } : {};
-              credentials = new DefaultAzureCredential(args);
-              break;
-            case 'azure-active-directory-service-principal-secret':
-              credentials = new ClientSecretCredential(
-                authentication.options.tenantId,
-                authentication.options.clientId,
-                authentication.options.clientSecret
-              );
-              break;
-          }
-
-          let tokenResponse;
-          try {
-            tokenResponse = await credentials.getToken(tokenScope);
-          } catch (err) {
-            this.loginError = new AggregateError(
-              [new ConnectionError('Security token could not be authenticated or authorized.', 'EFEDAUTH'), err]);
-            this.emit('connect', this.loginError);
-            this.transitionTo(this.STATE.FINAL);
-            return;
-          }
-
-
-          const token = tokenResponse.token;
-          this.sendFedAuthTokenMessage(token);
-
-        } else if (this.loginError) {
-          if (isTransientError(this.loginError)) {
-            this.debug.log('Initiating retry on transient error');
-            this.transitionTo(this.STATE.TRANSIENT_FAILURE_RETRY);
-          } else {
-            this.emit('connect', this.loginError);
-            this.transitionTo(this.STATE.FINAL);
-          }
-        } else {
-          this.emit('connect', new ConnectionError('Login failed.', 'ELOGIN'));
-          this.transitionTo(this.STATE.FINAL);
-        }
-
-      })().catch((err) => {
-        process.nextTick(() => {
-          throw err;
-        });
-      });
-    },
-    events: {
-      socketError: function() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      }
-    }
+    name: 'SentLogin7WithFedauth',
+    events: {}
   },
   LOGGED_IN_SENDING_INITIAL_SQL: {
     name: 'LoggedInSendingInitialSql',
-    enter: function() {
-      (async () => {
-        this.sendInitialSql();
-        let message;
-        try {
-          message = await this.messageIo.readMessage();
-        } catch (err: any) {
-          return this.socketError(err);
-        }
-        const tokenStreamParser = this.createTokenStreamParser(message, new InitialSqlTokenHandler(this));
-        await once(tokenStreamParser, 'end');
-
-        this.transitionTo(this.STATE.LOGGED_IN);
-        this.processedInitialSql();
-
-      })().catch((err) => {
-        process.nextTick(() => {
-          throw err;
-        });
-      });
-    },
-    events: {
-      socketError: function socketError() {
-        this.transitionTo(this.STATE.FINAL);
-      },
-      connectTimeout: function() {
-        this.transitionTo(this.STATE.FINAL);
-      }
-    }
+    events: {}
   },
   LOGGED_IN: {
     name: 'LoggedIn',
     events: {
       socketError: function() {
         this.transitionTo(this.STATE.FINAL);
+        this.cleanupConnection();
       }
     }
   },
@@ -3577,22 +4243,45 @@ Connection.prototype.STATE = {
         try {
           message = await this.messageIo.readMessage();
         } catch (err: any) {
-          return this.socketError(err);
+          this._onSocketError(err);
+          return;
         }
         // request timer is stopped on first data package
         this.clearRequestTimer();
 
         const tokenStreamParser = this.createTokenStreamParser(message, new RequestTokenHandler(this, this.request!));
 
-        // If the request was canceled and we have a `cancelTimer`
-        // defined, we send a attention message after the
-        // request message was fully sent off.
+        // A token parse failure leaves the connection at an undefined
+        // position in the TDS stream, so it cannot be recovered at the
+        // request level — treat it like a socket error. Without a listener
+        // here, a parse failure would surface as an unhandled `'error'`
+        // event on the parser's internal stream and crash the process.
+        const onParserError = (err: Error) => {
+          // The request is about to fail through the socket error path, so
+          // detach its listeners first. (On the canceled-drain path below
+          // these were never attached, and removal is a no-op.) Failing the
+          // request releases its controller, so a late `cancel()` does not
+          // write an attention packet to the destroyed socket.
+          this.request?.removeListener('pause', onPause);
+          this.request?.removeListener('resume', onResume);
+
+          this._onSocketError(err);
+        };
+        tokenStreamParser.on('error', onParserError);
+
+        // If the request was canceled after the request message was
+        // fully sent off, an attention message was sent to the server.
         //
-        // We already started consuming the current message
-        // (but all the token handlers should be no-ops), and
-        // need to ensure the next message is handled by the
-        // `SENT_ATTENTION` state.
-        if (this.request?.canceled && this.cancelTimer) {
+        // We already started consuming the current message (the response
+        // to the canceled request, with all the token handlers being
+        // no-ops), and need to ensure the next message (containing the
+        // attention acknowledgement) is handled by the `SENT_ATTENTION`
+        // state.
+        //
+        // This asks the execution's controller, not `request.canceled`: a
+        // rejected execution of the same request (e.g. one started from a
+        // `cancel` listener) resets `canceled` while this one is canceled.
+        if (this.requestController?.signal.aborted && this.attentionSent) {
           return this.transitionTo(this.STATE.SENT_ATTENTION);
         }
 
@@ -3611,7 +4300,15 @@ Connection.prototype.STATE = {
           onPause();
         }
 
-        const onCancel = () => {
+        const onAbort = () => {
+          // If the request was canceled before the request message was
+          // fully sent, the message was terminated with the `IGNORE` bit
+          // set and no attention message was sent. The server's response
+          // to the ignored message is handled like a regular response.
+          if (!this.attentionSent) {
+            return;
+          }
+
           tokenStreamParser.removeListener('end', onEndOfMessage);
 
           if (this.request instanceof Request && this.request.paused) {
@@ -3622,22 +4319,30 @@ Connection.prototype.STATE = {
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
-          // The `_cancelAfterRequestSent` callback will have sent a
-          // attention message, so now we need to also switch to
+          // The abort listener registered in `makeRequest` will have sent
+          // an attention message, so now we need to also switch to
           // the `SENT_ATTENTION` state to make sure the attention ack
           // message is processed correctly.
           this.transitionTo(this.STATE.SENT_ATTENTION);
         };
 
         const onEndOfMessage = () => {
-          this.request?.removeListener('cancel', this._cancelAfterRequestSent);
-          this.request?.removeListener('cancel', onCancel);
+          tokenStreamParser.removeListener('error', onParserError);
+
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
-          this.transitionTo(this.STATE.LOGGED_IN);
+          // If the request was canceled before its request message was
+          // fully sent, this response belongs to the ignored message and
+          // a cancel timer is running - the response's arrival is what
+          // completes the cancellation.
+          this.clearCancelTimer();
+
           const sqlRequest = this.request as Request;
           this.request = undefined;
+          this.releaseRequestController();
+          this.transitionTo(this.STATE.LOGGED_IN);
+
           if (this.config.options.tdsVersion < '7_2' && sqlRequest.error && this.isSqlBatch) {
             this.inTransaction = false;
           }
@@ -3645,7 +4350,10 @@ Connection.prototype.STATE = {
         };
 
         tokenStreamParser.once('end', onEndOfMessage);
-        this.request?.once('cancel', onCancel);
+
+        // Registered after the abort listener of `makeRequest`, so it always
+        // runs after that one, once the attention message was sent.
+        this.requestController?.signal.addEventListener('abort', onAbort, { once: true });
       })();
 
     },
@@ -3657,6 +4365,7 @@ Connection.prototype.STATE = {
         const sqlRequest = this.request!;
         this.request = undefined;
         this.transitionTo(this.STATE.FINAL);
+        this.cleanupConnection();
 
         sqlRequest.callback(err);
       }
@@ -3666,33 +4375,53 @@ Connection.prototype.STATE = {
     name: 'SentAttention',
     enter: function() {
       (async () => {
+        // TDS is a request-response protocol at the message level: every
+        // client message - including the attention message - receives
+        // exactly one response message. By the time we enter this state,
+        // the response to the canceled request itself was already consumed
+        // in the `SentClientRequest` state, so the single message read here
+        // is the attention message's own response, containing the attention
+        // acknowledgement. Reading more than one message would consume the
+        // response belonging to the next request and desynchronize the
+        // message stream - so don't turn this into a loop.
         let message;
         try {
           message = await this.messageIo.readMessage();
         } catch (err: any) {
-          return this.socketError(err);
+          this._onSocketError(err);
+          return;
         }
 
         const handler = new AttentionTokenHandler(this, this.request!);
         const tokenStreamParser = this.createTokenStreamParser(message, handler);
 
-        await once(tokenStreamParser, 'end');
+        try {
+          await once(tokenStreamParser, 'end');
+        } catch (err: any) {
+          // A token parse failure in the attention response rejects the
+          // `once()`. Treat it like a socket error - the request fails with
+          // the parse error and the connection is closed - instead of the
+          // process dying on an unhandled rejection.
+          this._onSocketError(err);
+          return;
+        }
         // 3.2.5.7 Sent Attention State
         // Discard any data contained in the response, until we receive the attention response
         if (handler.attentionReceived) {
+          this.attentionSent = false;
           this.clearCancelTimer();
 
+          // The request completes with the error it was canceled with:
+          // `ECANCEL` for `cancel()`, `ETIMEOUT` for its request timeout, or
+          // an abort error for its abort signal.
           const sqlRequest = this.request!;
+          const error: Error = this.requestController!.signal.reason;
           this.request = undefined;
+          this.releaseRequestController();
           this.transitionTo(this.STATE.LOGGED_IN);
 
-          if (sqlRequest.error && sqlRequest.error instanceof RequestError && sqlRequest.error.code === 'ETIMEOUT') {
-            sqlRequest.callback(sqlRequest.error);
-          } else {
-            sqlRequest.callback(new RequestError('Canceled.', 'ECANCEL'));
-          }
+          sqlRequest.callback(error);
         }
-
       })().catch((err) => {
         process.nextTick(() => {
           throw err;
@@ -3705,6 +4434,7 @@ Connection.prototype.STATE = {
         this.request = undefined;
 
         this.transitionTo(this.STATE.FINAL);
+        this.cleanupConnection();
 
         sqlRequest.callback(err);
       }
@@ -3712,19 +4442,6 @@ Connection.prototype.STATE = {
   },
   FINAL: {
     name: 'Final',
-    enter: function() {
-      this.cleanupConnection(CLEANUP_TYPE.NORMAL);
-    },
-    events: {
-      connectTimeout: function() {
-        // Do nothing, as the timer should be cleaned up.
-      },
-      message: function() {
-        // Do nothing
-      },
-      socketError: function() {
-        // Do nothing
-      }
-    }
+    events: {}
   }
 };

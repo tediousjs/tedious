@@ -1,12 +1,13 @@
 import { EventEmitter } from 'events';
 import WritableTrackingBuffer from './tracking-buffer/writable-tracking-buffer';
-import Connection, { InternalConnectionOptions } from './connection';
+import Connection, { type InternalConnectionOptions } from './connection';
 
-import { Transform } from 'stream';
 import { TYPE as TOKEN_TYPE } from './token/token';
 
-import { DataType, Parameter } from './data-type';
+import { type DataType, type Parameter } from './data-type';
+import { InputError } from './errors';
 import { Collation } from './collation';
+import { Vector, validateVectorColumn, type VectorBaseType } from './data-types/vector';
 
 /**
  * @private
@@ -37,6 +38,13 @@ const DONE_STATUS = {
   ATTN: 0x20,
   SRVERROR: 0x100
 };
+
+/**
+ * Quotes a name as a T-SQL delimited identifier, escaping any `]` it contains.
+ */
+function quoteIdentifier(name: string): string {
+  return '[' + name.replace(/]/g, ']]') + ']';
+}
 
 /**
  * @private
@@ -74,6 +82,11 @@ export interface Options {
 
   /**
    * Specifies the ordering of the data to possibly increase bulk insert performance, using T-SQL [ORDER](https://docs.microsoft.com/en-us/previous-versions/sql/sql-server-2008-r2/ms177468(v=sql.105)). (default: `{}`)
+   *
+   * Each key is a column reference that is inserted into the generated SQL as-is, without quoting
+   * or escaping, so never build it from untrusted input. Unlike the column names passed to
+   * {@link BulkLoad.addColumn}, a name with special characters has to be quoted yourself as a
+   * delimited identifier, doubling any `]` (e.g. `{ '[my]]column]': 'ASC' }`).
    */
   order?: InternalOptions['order'] | undefined;
 }
@@ -81,7 +94,7 @@ export interface Options {
 
 export type Callback =
   /**
-   * A function which will be called after the [[BulkLoad]] finishes executing.
+   * A function which will be called after the {@link BulkLoad} finishes executing.
    *
    * @param rowCount the number of rows inserted
    */
@@ -97,8 +110,16 @@ interface ColumnOptions {
 
   /**
    * For VarChar, NVarChar, VarBinary. Use length as `Infinity` for VarChar(max), NVarChar(max) and VarBinary(max).
+   *
+   * For Vector, the number of dimensions (required).
    */
   length?: number;
+
+  /**
+   * For Vector, the base type of the column's typed array values:
+   * `'float32'` (the default) or `'float16'`.
+   */
+  baseType?: VectorBaseType;
 
   /**
    * For Numeric, Decimal.
@@ -106,12 +127,19 @@ interface ColumnOptions {
   precision?: number;
 
   /**
-   * For Numeric, Decimal, Time, DateTime2, DateTimeOffset.
+   * For Numeric and Decimal, the number of digits after the decimal point.
+   * Defaults to 0.
+   *
+   * For Time, DateTime2, and DateTimeOffset, the number of fractional-second
+   * digits, which SQL Server documentation calls the *fractional seconds
+   * precision* (the `n` in `datetime2(n)`). Defaults to 0 for bulk-load
+   * columns; set this explicitly (for example, to 7) to preserve fractional
+   * seconds.
    */
   scale?: number;
 
   /**
-   * If the name of the column is different from the name of the property found on `rowObj` arguments passed to [[addRow]], then you can use this option to specify the property name.
+   * If the name of the column is different from the name of the property found on `rowObj` arguments passed to {@link Connection.execBulkLoad}, then you can use this option to specify the property name.
    */
   objName?: string;
 
@@ -121,113 +149,10 @@ interface ColumnOptions {
   nullable?: boolean;
 }
 
-const rowTokenBuffer = Buffer.from([ TOKEN_TYPE.ROW ]);
-const textPointerAndTimestampBuffer = Buffer.from([
-  // TextPointer length
-  0x10,
-
-  // TextPointer
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-
-  // Timestamp
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-]);
-const textPointerNullBuffer = Buffer.from([0x00]);
-
-// A transform that converts rows to packets.
-class RowTransform extends Transform {
-  /**
-   * @private
-   */
-  columnMetadataWritten: boolean;
-  /**
-   * @private
-   */
-  bulkLoad: BulkLoad;
-  /**
-   * @private
-   */
-  mainOptions: BulkLoad['options'];
-  /**
-   * @private
-   */
-  columns: BulkLoad['columns'];
-
-  /**
-   * @private
-   */
-  constructor(bulkLoad: BulkLoad) {
-    super({ writableObjectMode: true });
-
-    this.bulkLoad = bulkLoad;
-    this.mainOptions = bulkLoad.options;
-    this.columns = bulkLoad.columns;
-
-    this.columnMetadataWritten = false;
-  }
-
-  /**
-   * @private
-   */
-  _transform(row: Array<unknown> | { [colName: string]: unknown }, _encoding: string, callback: (error?: Error) => void) {
-    if (!this.columnMetadataWritten) {
-      this.push(this.bulkLoad.getColMetaData());
-      this.columnMetadataWritten = true;
-    }
-
-    this.push(rowTokenBuffer);
-
-    for (let i = 0; i < this.columns.length; i++) {
-      const c = this.columns[i];
-      let value = Array.isArray(row) ? row[i] : row[c.objName];
-
-      if (!this.bulkLoad.firstRowWritten) {
-        try {
-          value = c.type.validate(value, c.collation);
-        } catch (error: any) {
-          return callback(error);
-        }
-      }
-
-      const parameter = {
-        length: c.length,
-        scale: c.scale,
-        precision: c.precision,
-        value: value
-      };
-
-      if (c.type.name === 'Text' || c.type.name === 'Image' || c.type.name === 'NText') {
-        if (value == null) {
-          this.push(textPointerNullBuffer);
-          continue;
-        }
-
-        this.push(textPointerAndTimestampBuffer);
-      }
-
-      this.push(c.type.generateParameterLength(parameter, this.mainOptions));
-      for (const chunk of c.type.generateParameterData(parameter, this.mainOptions)) {
-        this.push(chunk);
-      }
-    }
-
-    process.nextTick(callback);
-  }
-
-  /**
-   * @private
-   */
-  _flush(callback: () => void) {
-    this.push(this.bulkLoad.createDoneToken());
-
-    process.nextTick(callback);
-  }
-}
-
 /**
  * A BulkLoad instance is used to perform a bulk insert.
  *
- * Use [[Connection.newBulkLoad]] to create a new instance, and [[Connection.execBulkLoad]] to execute it.
+ * Use {@link Connection.newBulkLoad} to create a new instance, and {@link Connection.execBulkLoad} to execute it.
  *
  * Example of BulkLoad Usages:
  *
@@ -255,78 +180,68 @@ class BulkLoad extends EventEmitter {
   /**
    * @private
    */
-  error: Error | undefined;
+  declare error: Error | undefined;
   /**
    * @private
    */
-  canceled: boolean;
+  declare canceled: boolean;
   /**
    * @private
    */
-  executionStarted: boolean;
+  declare executionStarted: boolean;
   /**
    * @private
    */
-  streamingMode: boolean;
   /**
    * @private
    */
-  table: string;
+  declare table: string;
   /**
    * @private
    */
-  timeout: number | undefined;
+  declare timeout: number | undefined;
 
   /**
    * @private
    */
-  options: InternalConnectionOptions;
+  declare options: InternalConnectionOptions;
   /**
    * @private
    */
-  callback: Callback;
+  declare callback: Callback;
 
   /**
    * @private
    */
-  columns: Array<Column>;
+  declare columns: Array<Column>;
   /**
    * @private
    */
-  columnsByName: { [name: string]: Column };
+  declare columnsByName: { [name: string]: Column };
 
   /**
    * @private
    */
-  firstRowWritten: boolean;
-  /**
-   * @private
-   */
-  rowToPacketTransform: RowTransform;
+  declare bulkOptions: InternalOptions;
 
   /**
    * @private
    */
-  bulkOptions: InternalOptions;
+  declare connection: Connection | undefined;
+  /**
+   * @private
+   */
+  declare rows: Array<any> | undefined;
+  /**
+   * @private
+   */
+  declare rst: Array<any> | undefined;
+  /**
+   * @private
+   */
+  declare rowCount: number | undefined;
 
-  /**
-   * @private
-   */
-  connection: Connection | undefined;
-  /**
-   * @private
-   */
-  rows: Array<any> | undefined;
-  /**
-   * @private
-   */
-  rst: Array<any> | undefined;
-  /**
-   * @private
-   */
-  rowCount: number | undefined;
-
-  collation: Collation | undefined;
+  declare collation: Collation | undefined;
 
   /**
    * @private
@@ -377,10 +292,6 @@ class BulkLoad extends EventEmitter {
     this.callback = callback;
     this.columns = [];
     this.columnsByName = {};
-    this.firstRowWritten = false;
-    this.streamingMode = false;
-
-    this.rowToPacketTransform = new RowTransform(this); // eslint-disable-line no-use-before-define
 
     this.bulkOptions = { checkConstraints, fireTriggers, keepNulls, lockTable, order };
   }
@@ -395,19 +306,18 @@ class BulkLoad extends EventEmitter {
    * bulkLoad.addColumn('MyIntColumn', TYPES.Int, { nullable: false });
    * ```
    *
-   * @param name The name of the column.
+   * @param name The name of the column. It is quoted and escaped in the generated SQL, so it can contain any character, including `]`.
    * @param type One of the supported `data types`.
    * @param __namedParameters Additional column type information. At a minimum, `nullable` must be set to true or false.
    * @param length For VarChar, NVarChar, VarBinary. Use length as `Infinity` for VarChar(max), NVarChar(max) and VarBinary(max).
+   *   For Vector, the number of dimensions (required).
+   * @param baseType For Vector, the base type of the column's typed array values: `'float32'` (the default) or `'float16'`.
    * @param nullable Indicates whether the column accepts NULL values.
-   * @param objName If the name of the column is different from the name of the property found on `rowObj` arguments passed to [[addRow]] or [[Connection.execBulkLoad]], then you can use this option to specify the property name.
+   * @param objName If the name of the column is different from the name of the property found on `rowObj` arguments passed to {@link addRow} or {@link Connection.execBulkLoad}, then you can use this option to specify the property name.
    * @param precision For Numeric, Decimal.
-   * @param scale For Numeric, Decimal, Time, DateTime2, DateTimeOffset.
+   * @param scale For Numeric and Decimal, the number of digits after the decimal point (defaults to 0). For Time, DateTime2, and DateTimeOffset, the fractional-second precision (the `n` in `datetime2(n)`); defaults to 0 for bulk-load columns, so set it explicitly (for example, to 7) to preserve fractional seconds.
   */
-  addColumn(name: string, type: DataType, { output = false, length, precision, scale, objName = name, nullable = true }: ColumnOptions) {
-    if (this.firstRowWritten) {
-      throw new Error('Columns cannot be added to bulk insert after the first row has been written.');
-    }
+  addColumn(name: string, type: DataType, { output = false, length, precision, scale, baseType, objName = name, nullable = true }: ColumnOptions) {
     if (this.executionStarted) {
       throw new Error('Columns cannot be added to bulk insert after execution has started.');
     }
@@ -425,10 +335,19 @@ class BulkLoad extends EventEmitter {
       collation: this.collation
     };
 
-    if ((type.id & 0x30) === 0x20) {
-      if (column.length == null && type.resolveLength) {
-        column.length = type.resolveLength(column);
-      }
+    if (type === Vector) {
+      // Validated here, so that a bad option fails `addColumn` instead of
+      // `execBulkLoad` after it has started reading the rows.
+      ({ baseType: column.baseType, length: column.length } = validateVectorColumn(baseType, length));
+    }
+
+    // Note: this is deliberately not keyed off the legacy variable-length
+    // type id bit pattern ((type.id & 0x30) === 0x20), as that pattern does
+    // not hold for type ids introduced in TDS 7.2 and later (e.g. XMLTYPE
+    // 0xF1 or VECTORTYPE 0xF5). A type has a length whenever it can resolve
+    // one, mirroring how precision and scale are resolved below.
+    if (column.length == null && type.resolveLength) {
+      column.length = type.resolveLength(column);
     }
 
     if (type.resolvePrecision && column.precision == null) {
@@ -495,7 +414,7 @@ class BulkLoad extends EventEmitter {
       if (i !== 0) {
         sql += ', ';
       }
-      sql += '[' + c.name + '] ' + (c.type.declaration(c));
+      sql += quoteIdentifier(c.name) + ' ' + (c.type.declaration(c));
     }
     sql += ')';
 
@@ -511,8 +430,10 @@ class BulkLoad extends EventEmitter {
    * var sql = bulkLoad.getTableCreationSql();
    * ```
    *
+   * The table name is used as-is (see {@link Connection.newBulkLoad}), while column names are quoted and escaped.
+   *
    * A side note on bulk inserting into temporary tables: if you want to access a local temporary table after executing the bulk load,
-   * you'll need to use the same connection and execute your requests using [[Connection.execSqlBatch]] instead of [[Connection.execSql]]
+   * you'll need to use the same connection and execute your requests using {@link Connection.execSqlBatch} instead of {@link Connection.execSql}
    */
   getTableCreationSql() {
     let sql = 'CREATE TABLE ' + this.table + '(\n';
@@ -521,7 +442,7 @@ class BulkLoad extends EventEmitter {
       if (i !== 0) {
         sql += ',\n';
       }
-      sql += '[' + c.name + '] ' + (c.type.declaration(c));
+      sql += quoteIdentifier(c.name) + ' ' + (c.type.declaration(c));
       if (c.nullable !== undefined) {
         sql += ' ' + (c.nullable ? 'NULL' : 'NOT NULL');
       }
@@ -534,7 +455,7 @@ class BulkLoad extends EventEmitter {
    * @private
    */
   getColMetaData() {
-    const tBuf = new WritableTrackingBuffer(100, null, true);
+    const tBuf = new WritableTrackingBuffer();
     // TokenType
     tBuf.writeUInt8(TOKEN_TYPE.COLMETADATA);
     // Count
@@ -559,7 +480,11 @@ class BulkLoad extends EventEmitter {
       tBuf.writeUInt16LE(flags);
 
       // TYPE_INFO
-      tBuf.writeBuffer(c.type.generateTypeInfo(c, this.options));
+      try {
+        c.type.writeTypeInfo(tBuf, c, this.options);
+      } catch (error) {
+        throw new InputError(`Column '${c.name}' could not be serialized`, { cause: error });
+      }
 
       // TableName
       if (c.type.hasTableName) {
@@ -580,7 +505,7 @@ class BulkLoad extends EventEmitter {
    * ```
    *
    * @param timeout The number of milliseconds before the bulk load is considered failed, or 0 for no timeout.
-   *   When no timeout is set for the bulk load, the [[ConnectionOptions.requestTimeout]] of the Connection is used.
+   *   When no timeout is set for the bulk load, the {@link ConnectionOptions.requestTimeout} of the Connection is used.
    */
   setTimeout(timeout?: number) {
     this.timeout = timeout;
@@ -591,7 +516,7 @@ class BulkLoad extends EventEmitter {
    */
   createDoneToken() {
     // It might be nice to make DoneToken a class if anything needs to create them, but for now, just do it here
-    const tBuf = new WritableTrackingBuffer(this.options.tdsVersion < '7_2' ? 9 : 13);
+    const tBuf = new WritableTrackingBuffer();
     tBuf.writeUInt8(TOKEN_TYPE.DONE);
     const status = DONE_STATUS.FINAL;
     tBuf.writeUInt16LE(status);

@@ -1,7 +1,8 @@
-import metadataParse, { Metadata } from '../metadata-parser';
+import { readMetadata, type Metadata } from '../metadata-parser';
 
-import Parser, { ParserOptions } from './stream-parser';
+import Parser, { type ParserOptions, type TokenReader } from './stream-parser';
 import { ColMetadataToken } from './token';
+import { Result, readBVarChar, readUInt16LE, readUInt8, readUsVarChar } from './helpers';
 
 export interface ColumnMetadata extends Metadata {
   /**
@@ -12,105 +13,104 @@ export interface ColumnMetadata extends Metadata {
   tableName?: string | string[] | undefined;
 }
 
-function readTableName(parser: Parser, options: ParserOptions, metadata: Metadata, callback: (tableName?: string | string[]) => void) {
-  if (metadata.type.hasTableName) {
-    if (options.tdsVersion >= '7_2') {
-      parser.readUInt8((numberOfTableNameParts) => {
-        const tableName: string[] = [];
+function readTableName(buf: Buffer, offset: number, metadata: Metadata, options: ParserOptions): Result<string | string[] | undefined> {
+  if (!metadata.type.hasTableName) {
+    return new Result(undefined, offset);
+  }
 
-        let i = 0;
-        function next(done: () => void) {
-          if (numberOfTableNameParts === i) {
-            return done();
-          }
+  if (options.tdsVersion < '7_2') {
+    return readUsVarChar(buf, offset);
+  }
 
-          parser.readUsVarChar((part) => {
-            tableName.push(part);
+  let numberOfTableNameParts;
+  ({ offset, value: numberOfTableNameParts } = readUInt8(buf, offset));
 
-            i++;
+  const tableName: string[] = [];
+  for (let i = 0; i < numberOfTableNameParts; i++) {
+    let tableNamePart;
+    ({ offset, value: tableNamePart } = readUsVarChar(buf, offset));
 
-            next(done);
-          });
-        }
+    tableName.push(tableNamePart);
+  }
 
-        next(() => {
-          callback(tableName);
-        });
-      });
-    } else {
-      parser.readUsVarChar(callback);
-    }
+  return new Result(tableName, offset);
+}
+
+function readColumnName(buf: Buffer, offset: number, index: number, metadata: Metadata, options: ParserOptions): Result<string> {
+  let colName;
+  ({ offset, value: colName } = readBVarChar(buf, offset));
+
+  if (options.columnNameReplacer) {
+    return new Result(options.columnNameReplacer(colName, index, metadata), offset);
+  } else if (options.camelCaseColumns) {
+    return new Result(colName.replace(/^[A-Z]/, function(s) {
+      return s.toLowerCase();
+    }), offset);
   } else {
-    callback(undefined);
+    return new Result(colName, offset);
   }
 }
 
-function readColumnName(parser: Parser, options: ParserOptions, index: number, metadata: Metadata, callback: (colName: string) => void) {
-  parser.readBVarChar((colName) => {
-    if (options.columnNameReplacer) {
-      callback(options.columnNameReplacer(colName, index, metadata));
-    } else if (options.camelCaseColumns) {
-      callback(colName.replace(/^[A-Z]/, function(s) {
-        return s.toLowerCase();
-      }));
-    } else {
-      callback(colName);
-    }
-  });
-}
+function readColumn(buf: Buffer, offset: number, options: ParserOptions, index: number) {
+  let metadata;
+  ({ offset, value: metadata } = readMetadata(buf, offset, options));
 
-function readColumn(parser: Parser, options: ParserOptions, index: number, callback: (column: ColumnMetadata) => void) {
-  metadataParse(parser, options, (metadata) => {
-    readTableName(parser, options, metadata, (tableName) => {
-      readColumnName(parser, options, index, metadata, (colName) => {
-        callback({
-          userType: metadata.userType,
-          flags: metadata.flags,
-          type: metadata.type,
-          collation: metadata.collation,
-          precision: metadata.precision,
-          scale: metadata.scale,
-          udtInfo: metadata.udtInfo,
-          dataLength: metadata.dataLength,
-          schema: metadata.schema,
-          colName: colName,
-          tableName: tableName
-        });
-      });
-    });
-  });
-}
+  let tableName;
+  ({ offset, value: tableName } = readTableName(buf, offset, metadata, options));
 
-async function colMetadataParser(parser: Parser): Promise<ColMetadataToken> {
-  while (parser.buffer.length - parser.position < 2) {
-    await parser.streamBuffer.waitForChunk();
+  let colName;
+  ({ offset, value: colName } = readColumnName(buf, offset, index, metadata, options));
+
+  const column: ColumnMetadata = {
+    userType: metadata.userType,
+    flags: metadata.flags,
+    type: metadata.type,
+    collation: metadata.collation,
+    precision: metadata.precision,
+    scale: metadata.scale,
+    udtInfo: metadata.udtInfo,
+    dataLength: metadata.dataLength,
+    schema: metadata.schema,
+    colName: colName,
+    tableName: tableName
+  };
+
+  // Only vector columns have a base type and dimensions.
+  if (metadata.baseType !== undefined) {
+    column.baseType = metadata.baseType;
+    column.dimensions = metadata.dimensions;
   }
 
-  const columnCount = parser.buffer.readUInt16LE(parser.position);
-  parser.position += 2;
+  return new Result(column, offset);
+}
 
-  const columns: ColumnMetadata[] = [];
-  for (let i = 0; i < columnCount; i++) {
-    let column: ColumnMetadata;
+/**
+ * Reads a `COLMETADATA` token column by column, so that tokens describing many
+ * columns are not parsed again from the start whenever they span chunks.
+ */
+export class ColMetadataTokenReader implements TokenReader {
+  declare columnCount: number | undefined;
+  declare columns: ColumnMetadata[];
 
-    readColumn(parser, parser.options, i, (c) => {
-      column = c;
-    });
+  constructor() {
+    this.columnCount = undefined;
+    this.columns = [];
+  }
 
-    while (parser.suspended) {
-      await parser.streamBuffer.waitForChunk();
-
-      parser.suspended = false;
-      const next = parser.next!;
-
-      next();
+  read(parser: Parser): ColMetadataToken {
+    if (this.columnCount === undefined) {
+      const { value, offset } = readUInt16LE(parser.buffer, parser.position);
+      parser.position = offset;
+      this.columnCount = value;
     }
 
-    columns.push(column!);
+    while (this.columns.length < this.columnCount) {
+      const { value, offset } = readColumn(parser.buffer, parser.position, parser.options, this.columns.length);
+      parser.position = offset;
+      this.columns.push(value);
+    }
+
+    parser.colMetadata = this.columns;
+    return new ColMetadataToken(this.columns);
   }
-
-  return new ColMetadataToken(columns);
 }
-
-export default colMetadataParser;
-module.exports = colMetadataParser;

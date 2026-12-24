@@ -2,7 +2,7 @@ import DuplexPair from 'native-duplexpair';
 
 import { Duplex } from 'stream';
 import * as tls from 'tls';
-import { Socket } from 'net';
+import { isIP, Socket } from 'net';
 import { EventEmitter } from 'events';
 
 import Debug from './debug';
@@ -14,20 +14,25 @@ import IncomingMessageStream from './incoming-message-stream';
 import OutgoingMessageStream from './outgoing-message-stream';
 
 class MessageIO extends EventEmitter {
-  socket: Socket;
-  debug: Debug;
+  // Node's `tls.TLSSocket#setMaxSendFragment` silently ignores values outside this range.
+  // (A static class property rather than a named export, as the `module.exports`
+  // assignment at the bottom of this file would clobber named exports for CJS consumers.)
+  static readonly MAX_TLS_SEND_FRAGMENT_SIZE = 16384;
 
-  tlsNegotiationComplete: boolean;
+  declare socket: Socket;
+  declare debug: Debug;
 
-  private incomingMessageStream: IncomingMessageStream;
-  outgoingMessageStream: OutgoingMessageStream;
+  declare tlsNegotiationComplete: boolean;
 
-  securePair?: {
+  declare private incomingMessageStream: IncomingMessageStream;
+  declare outgoingMessageStream: OutgoingMessageStream;
+
+  declare securePair?: {
     cleartext: tls.TLSSocket;
     encrypted: Duplex;
-  }
+  };
 
-  incomingMessageIterator: AsyncIterableIterator<Message>;
+  declare incomingMessageIterator: AsyncIterableIterator<Message>;
 
   constructor(socket: Socket, packetSize: number, debug: Debug) {
     super();
@@ -53,21 +58,41 @@ class MessageIO extends EventEmitter {
       this.outgoingMessageStream.packetSize = packetSize;
     }
 
+    const maxSendFragment = Math.min(this.outgoingMessageStream.packetSize, MessageIO.MAX_TLS_SEND_FRAGMENT_SIZE);
+
     if (this.securePair) {
-      this.securePair.cleartext.setMaxSendFragment(this.outgoingMessageStream.packetSize);
+      // Classic `encrypt: true` path: TLS is layered over a `DuplexPair`.
+      this.securePair.cleartext.setMaxSendFragment(maxSendFragment);
+    } else if (this.socket instanceof tls.TLSSocket) {
+      // `encrypt: "strict"` (TDS 8.0) path: the socket itself is the TLS socket. Without
+      // this, a server-initiated packet size change (ENVCHANGE) after login would leave
+      // the original cap in place, potentially allowing oversized TLS records again.
+      this.socket.setMaxSendFragment(maxSendFragment);
     }
 
     return this.outgoingMessageStream.packetSize;
   }
 
   // Negotiate TLS encryption.
-  startTls(secureContext: tls.SecureContext, hostname: string, trustServerCertificate: boolean) {
+  startTls(credentialsDetails: tls.SecureContextOptions, hostname: string, trustServerCertificate: boolean) {
+    if (!credentialsDetails.maxVersion || !['TLSv1.2', 'TLSv1.1', 'TLSv1'].includes(credentialsDetails.maxVersion)) {
+      credentialsDetails.maxVersion = 'TLSv1.2';
+    }
+
+    const secureContext = tls.createSecureContext(credentialsDetails);
+
     return new Promise<void>((resolve, reject) => {
       const duplexpair = new DuplexPair();
       const securePair = this.securePair = {
         cleartext: tls.connect({
           socket: duplexpair.socket1 as Socket,
-          servername: hostname,
+          // The `host` is used to verify the server's certificate identity.
+          // It is not used to establish a connection as a `socket` is
+          // specified.
+          host: hostname,
+          // RFC 6066 does not allow IP addresses to be used as the server
+          // name, so omit the SNI extension in that case.
+          servername: isIP(hostname) ? '' : hostname,
           secureContext: secureContext,
           rejectUnauthorized: !trustServerCertificate
         }),
@@ -92,7 +117,7 @@ class MessageIO extends EventEmitter {
 
         this.emit('secure', securePair.cleartext);
 
-        securePair.cleartext.setMaxSendFragment(this.outgoingMessageStream.packetSize);
+        securePair.cleartext.setMaxSendFragment(Math.min(this.outgoingMessageStream.packetSize, MessageIO.MAX_TLS_SEND_FRAGMENT_SIZE));
 
         this.outgoingMessageStream.unpipe(this.socket);
         this.socket.unpipe(this.incomingMessageStream);
@@ -120,7 +145,7 @@ class MessageIO extends EventEmitter {
       };
 
       const onReadable = () => {
-        // When there is handshake data on the encryped stream of the secure pair,
+        // When there is handshake data on the encrypted stream of the secure pair,
         // we wrap it into a `PRELOGIN` message and send it to the server.
         //
         // For each `PRELOGIN` message we sent we get back exactly one response message
@@ -156,7 +181,7 @@ class MessageIO extends EventEmitter {
   }
 
   // TODO listen for 'drain' event when socket.write returns false.
-  // TODO implement incomplete request cancelation (2.2.1.6)
+  // TODO implement incomplete request cancellation (2.2.1.6)
   sendMessage(packetType: number, data?: Buffer, resetConnection?: boolean) {
     const message = new Message({ type: packetType, resetConnection: resetConnection });
     message.end(data);

@@ -1,16 +1,17 @@
 import { EventEmitter } from 'events';
 import * as util from 'util';
 import { Packet } from './packet';
+import type { Token } from './token/token';
 
 class Debug extends EventEmitter {
-  options: {
+  declare options: {
     data: boolean;
     payload: boolean;
     packet: boolean;
     token: boolean;
   };
 
-  indent: string;
+  declare indent: string;
 
   /*
     @options    Which debug details should be sent.
@@ -44,7 +45,7 @@ class Debug extends EventEmitter {
     }
   }
 
-  token(token: any) {
+  token(token: Token) {
     if (this.haveListeners() && this.options.token) {
       this.log(util.inspect(token, { showHidden: false, depth: 5, colors: true }));
     }

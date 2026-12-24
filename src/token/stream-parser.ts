@@ -1,10 +1,9 @@
-import Debug from '../debug';
-import { InternalConnectionOptions } from '../connection';
-import JSBI from 'jsbi';
+import { type InternalConnectionOptions } from '../connection';
 
-import { TYPE, Token, ColMetadataToken } from './token';
+import { TYPE, type Token } from './token';
 
-import colMetadataParser, { ColumnMetadata } from './colmetadata-token-parser';
+import colInfoParser from './colinfo-token-parser';
+import { ColMetadataTokenReader, type ColumnMetadata } from './colmetadata-token-parser';
 import { doneParser, doneInProcParser, doneProcParser } from './done-token-parser';
 import envChangeParser from './env-change-token-parser';
 import { errorParser, infoParser } from './infoerror-token-parser';
@@ -13,448 +12,246 @@ import featureExtAckParser from './feature-ext-ack-parser';
 import loginAckParser from './loginack-token-parser';
 import orderParser from './order-token-parser';
 import returnStatusParser from './returnstatus-token-parser';
-import returnValueParser from './returnvalue-token-parser';
-import rowParser from './row-token-parser';
-import nbcRowParser from './nbcrow-token-parser';
+import { ReturnValueTokenReader } from './returnvalue-token-parser';
+import { RowTokenReader } from './row-token-parser';
+import { NBCRowTokenReader } from './nbcrow-token-parser';
 import sspiParser from './sspi-token-parser';
-
-const tokenParsers = {
-  [TYPE.DONE]: doneParser,
-  [TYPE.DONEINPROC]: doneInProcParser,
-  [TYPE.DONEPROC]: doneProcParser,
-  [TYPE.ENVCHANGE]: envChangeParser,
-  [TYPE.ERROR]: errorParser,
-  [TYPE.FEDAUTHINFO]: fedAuthInfoParser,
-  [TYPE.FEATUREEXTACK]: featureExtAckParser,
-  [TYPE.INFO]: infoParser,
-  [TYPE.LOGINACK]: loginAckParser,
-  [TYPE.ORDER]: orderParser,
-  [TYPE.RETURNSTATUS]: returnStatusParser,
-  [TYPE.RETURNVALUE]: returnValueParser,
-  [TYPE.SSPI]: sspiParser
-};
+import tabNameParser from './tabname-token-parser';
+import { NotEnoughDataError, type Result } from './helpers';
 
 export type ParserOptions = Pick<InternalConnectionOptions, 'useUTC' | 'lowerCaseGuids' | 'tdsVersion' | 'useColumnNames' | 'columnNameReplacer' | 'camelCaseColumns'>;
 
-class StreamBuffer {
-  iterator: AsyncIterator<Buffer, any, undefined> | Iterator<Buffer, any, undefined>;
-  buffer: Buffer;
-  position: number;
+/**
+ * Parses a token that is short enough to simply be parsed again from its
+ * start if it is not fully available yet.
+ */
+type TokenParser = (buf: Buffer, offset: number, options: ParserOptions) => Result<Token | undefined>;
 
-  constructor(iterable: AsyncIterable<Buffer> | Iterable<Buffer>) {
-    this.iterator = ((iterable as AsyncIterable<Buffer>)[Symbol.asyncIterator] || (iterable as Iterable<Buffer>)[Symbol.iterator]).call(iterable);
+/**
+ * Parses a token that can grow arbitrarily large, and thus needs to be parsed
+ * incrementally.
+ *
+ * The reader starts parsing right after the token's type byte and keeps its
+ * progress across calls: if `read` throws a `NotEnoughDataError`, it is
+ * called again once more data has arrived.
+ */
+export interface TokenReader {
+  read(parser: Parser): Token;
+}
+
+/**
+ * A push-based parser for the tokens contained in a TDS token stream.
+ *
+ * Data is pushed into the parser as it arrives via `write`, and parsed tokens
+ * are pulled out via `read`. Tokens are parsed lazily, one at a time, so any
+ * effects of handling a token (e.g. the TDS version negotiated via the
+ * `LOGINACK` token) apply to the parsing of all tokens that follow it.
+ */
+class Parser {
+  declare options: ParserOptions;
+  declare colMetadata: ColumnMetadata[];
+
+  // The data that is currently being parsed, and the position of the first
+  // byte in it that has not been consumed yet.
+  declare buffer: Buffer;
+  declare position: number;
+
+  // Chunks that were written, but not yet appended to `buffer`.
+  declare pending: Buffer[];
+  declare pendingLength: number;
+
+  // The number of unconsumed bytes required for parsing to make progress.
+  //
+  // Incomplete data is not appended to `buffer` until at least this many
+  // bytes are available, so that a large token arriving across many chunks is
+  // not parsed again (and copied again) for every chunk.
+  declare bytesNeeded: number;
+
+  // The reader of an incrementally parsed token that is not complete yet.
+  declare tokenReader: TokenReader | undefined;
+
+  constructor(options: ParserOptions, colMetadata: ColumnMetadata[] = []) {
+    this.options = options;
+    this.colMetadata = colMetadata;
 
     this.buffer = Buffer.alloc(0);
     this.position = 0;
+
+    this.pending = [];
+    this.pendingLength = 0;
+
+    this.bytesNeeded = 1;
+    this.tokenReader = undefined;
   }
 
-  async waitForChunk() {
-    const result = await this.iterator.next();
-    if (result.done) {
-      throw new Error('unexpected end of data');
+  /**
+   * Parse all tokens from the given chunks of data.
+   */
+  static async *parseTokens(iterable: AsyncIterable<Buffer> | Iterable<Buffer>, options: ParserOptions, colMetadata?: ColumnMetadata[]): AsyncGenerator<Token, void, undefined> {
+    const parser = new Parser(options, colMetadata);
+
+    for await (const chunk of iterable) {
+      parser.write(chunk);
+
+      let token;
+      while ((token = parser.read()) !== undefined) {
+        yield token;
+      }
     }
 
-    if (this.position === this.buffer.length) {
-      this.buffer = result.value;
-    } else {
-      this.buffer = Buffer.concat([this.buffer.slice(this.position), result.value]);
-    }
-    this.position = 0;
+    parser.end();
   }
-}
 
-class Parser {
-  debug: Debug;
-  colMetadata: ColumnMetadata[];
-  options: ParserOptions;
+  /**
+   * Add a chunk of data to be parsed.
+   */
+  write(chunk: Buffer) {
+    this.pending.push(chunk);
+    this.pendingLength += chunk.length;
+  }
 
-  suspended: boolean;
-  next: (() => void) | undefined;
-  streamBuffer: StreamBuffer;
-
-  static async *parseTokens(iterable: AsyncIterable<Buffer> | Iterable<Buffer>, debug: Debug, options: ParserOptions, colMetadata: ColumnMetadata[] = []) {
-    let token: Token | undefined;
-    const onDoneParsing = (t: Token | undefined) => { token = t; };
-
-    const streamBuffer = new StreamBuffer(iterable);
-
-    const parser = new Parser(streamBuffer, debug, options);
-    parser.colMetadata = colMetadata;
-
+  /**
+   * Parse the next token, or return `undefined` if more data needs to be
+   * written first.
+   */
+  read(): Token | undefined {
     while (true) {
+      if (this.buffer.length - this.position < this.bytesNeeded && !this.appendPending()) {
+        return undefined;
+      }
+
+      let token;
       try {
-        await streamBuffer.waitForChunk();
-      } catch (err: unknown) {
-        if (streamBuffer.position === streamBuffer.buffer.length) {
-          return;
+        token = this.tokenReader !== undefined ? this.tokenReader.read(this) : this.readToken();
+      } catch (err) {
+        if (err instanceof NotEnoughDataError) {
+          // Always wait for at least one more byte, so parsing never retries
+          // without new data.
+          this.bytesNeeded = Math.max(err.byteCount, this.buffer.length + 1) - this.position;
+          continue;
         }
 
         throw err;
       }
 
-      if (parser.suspended) {
-        // Unsuspend and continue from where ever we left off.
-        parser.suspended = false;
-        const next = parser.next!;
+      this.tokenReader = undefined;
+      this.bytesNeeded = 1;
 
-        next();
-
-        // Check if a new token was parsed after unsuspension.
-        if (!parser.suspended && token) {
-          if (token instanceof ColMetadataToken) {
-            parser.colMetadata = token.columns;
-          }
-
-          yield token;
-        }
-      }
-
-      while (!parser.suspended && parser.position + 1 <= parser.buffer.length) {
-        const type = parser.buffer.readUInt8(parser.position);
-
-        parser.position += 1;
-
-        if (type === TYPE.COLMETADATA) {
-          const token = await colMetadataParser(parser);
-          parser.colMetadata = token.columns;
-          yield token;
-        } else if (type === TYPE.ROW) {
-          yield rowParser(parser);
-        } else if (type === TYPE.NBCROW) {
-          yield nbcRowParser(parser);
-        } else if (tokenParsers[type]) {
-          tokenParsers[type](parser, parser.options, onDoneParsing);
-
-          // Check if a new token was parsed after unsuspension.
-          if (!parser.suspended && token) {
-            if (token instanceof ColMetadataToken) {
-              parser.colMetadata = token.columns;
-            }
-            yield token;
-          }
-        } else {
-          throw new Error('Unknown type: ' + type);
-        }
+      // Some tokens (e.g. unknown `ENVCHANGE` types) are skipped.
+      if (token !== undefined) {
+        return token;
       }
     }
   }
 
-  constructor(streamBuffer: StreamBuffer, debug: Debug, options: ParserOptions) {
-    this.debug = debug;
-    this.colMetadata = [];
-    this.options = options;
-
-    this.streamBuffer = streamBuffer;
-    this.suspended = false;
-    this.next = undefined;
+  /**
+   * Signal that all data was written.
+   *
+   * Throws if the data ended in the middle of a token.
+   */
+  end() {
+    if (this.tokenReader !== undefined || this.position < this.buffer.length || this.pendingLength > 0) {
+      throw new Error('unexpected end of data');
+    }
   }
 
-  get buffer() {
-    return this.streamBuffer.buffer;
-  }
+  /**
+   * Append the pending chunks to the unconsumed data, if that makes enough
+   * data available for parsing to make progress.
+   */
+  appendPending(): boolean {
+    const remaining = this.buffer.length - this.position;
+    if (remaining + this.pendingLength < this.bytesNeeded) {
+      return false;
+    }
 
-  get position() {
-    return this.streamBuffer.position;
-  }
-
-  set position(value) {
-    this.streamBuffer.position = value;
-  }
-
-  suspend(next: () => void) {
-    this.suspended = true;
-    this.next = next;
-  }
-
-  awaitData(length: number, callback: () => void) {
-    if (this.position + length <= this.buffer.length) {
-      callback();
+    if (remaining === 0 && this.pending.length === 1) {
+      this.buffer = this.pending[0];
     } else {
-      this.suspend(() => {
-        this.awaitData(length, callback);
-      });
+      this.pending.unshift(this.buffer.subarray(this.position));
+      this.buffer = Buffer.concat(this.pending, remaining + this.pendingLength);
+    }
+
+    this.position = 0;
+    this.pending = [];
+    this.pendingLength = 0;
+
+    return true;
+  }
+
+  readToken(): Token | undefined {
+    const type = this.buffer[this.position];
+
+    switch (type) {
+      case TYPE.DONE:
+        return this.parseToken(doneParser);
+
+      case TYPE.DONEPROC:
+        return this.parseToken(doneProcParser);
+
+      case TYPE.DONEINPROC:
+        return this.parseToken(doneInProcParser);
+
+      case TYPE.ERROR:
+        return this.parseToken(errorParser);
+
+      case TYPE.INFO:
+        return this.parseToken(infoParser);
+
+      case TYPE.ENVCHANGE:
+        return this.parseToken(envChangeParser);
+
+      case TYPE.LOGINACK:
+        return this.parseToken(loginAckParser);
+
+      case TYPE.RETURNSTATUS:
+        return this.parseToken(returnStatusParser);
+
+      case TYPE.ORDER:
+        return this.parseToken(orderParser);
+
+      case TYPE.FEDAUTHINFO:
+        return this.parseToken(fedAuthInfoParser);
+
+      case TYPE.SSPI:
+        return this.parseToken(sspiParser);
+
+      case TYPE.FEATUREEXTACK:
+        return this.parseToken(featureExtAckParser);
+
+      case TYPE.TABNAME:
+        return this.parseToken(tabNameParser);
+
+      case TYPE.COLINFO:
+        return this.parseToken(colInfoParser);
+
+      case TYPE.COLMETADATA:
+        return this.startTokenReader(new ColMetadataTokenReader());
+
+      case TYPE.RETURNVALUE:
+        return this.startTokenReader(new ReturnValueTokenReader());
+
+      case TYPE.ROW:
+        return this.startTokenReader(new RowTokenReader());
+
+      case TYPE.NBCROW:
+        return this.startTokenReader(new NBCRowTokenReader());
+
+      default:
+        throw new Error('Unknown type: ' + type);
     }
   }
 
-  readInt8(callback: (data: number) => void) {
-    this.awaitData(1, () => {
-      const data = this.buffer.readInt8(this.position);
-      this.position += 1;
-      callback(data);
-    });
+  parseToken(parser: TokenParser): Token | undefined {
+    const result = parser(this.buffer, this.position + 1, this.options);
+    this.position = result.offset;
+    return result.value;
   }
 
-  readUInt8(callback: (data: number) => void) {
-    this.awaitData(1, () => {
-      const data = this.buffer.readUInt8(this.position);
-      this.position += 1;
-      callback(data);
-    });
-  }
-
-  readInt16LE(callback: (data: number) => void) {
-    this.awaitData(2, () => {
-      const data = this.buffer.readInt16LE(this.position);
-      this.position += 2;
-      callback(data);
-    });
-  }
-
-  readInt16BE(callback: (data: number) => void) {
-    this.awaitData(2, () => {
-      const data = this.buffer.readInt16BE(this.position);
-      this.position += 2;
-      callback(data);
-    });
-  }
-
-  readUInt16LE(callback: (data: number) => void) {
-    this.awaitData(2, () => {
-      const data = this.buffer.readUInt16LE(this.position);
-      this.position += 2;
-      callback(data);
-    });
-  }
-
-  readUInt16BE(callback: (data: number) => void) {
-    this.awaitData(2, () => {
-      const data = this.buffer.readUInt16BE(this.position);
-      this.position += 2;
-      callback(data);
-    });
-  }
-
-  readInt32LE(callback: (data: number) => void) {
-    this.awaitData(4, () => {
-      const data = this.buffer.readInt32LE(this.position);
-      this.position += 4;
-      callback(data);
-    });
-  }
-
-  readInt32BE(callback: (data: number) => void) {
-    this.awaitData(4, () => {
-      const data = this.buffer.readInt32BE(this.position);
-      this.position += 4;
-      callback(data);
-    });
-  }
-
-  readUInt32LE(callback: (data: number) => void) {
-    this.awaitData(4, () => {
-      const data = this.buffer.readUInt32LE(this.position);
-      this.position += 4;
-      callback(data);
-    });
-  }
-
-  readUInt32BE(callback: (data: number) => void) {
-    this.awaitData(4, () => {
-      const data = this.buffer.readUInt32BE(this.position);
-      this.position += 4;
-      callback(data);
-    });
-  }
-
-  readBigInt64LE(callback: (data: JSBI) => void) {
-    this.awaitData(8, () => {
-      const result = JSBI.add(
-        JSBI.leftShift(
-          JSBI.BigInt(
-            this.buffer[this.position + 4] +
-            this.buffer[this.position + 5] * 2 ** 8 +
-            this.buffer[this.position + 6] * 2 ** 16 +
-            (this.buffer[this.position + 7] << 24) // Overflow
-          ),
-          JSBI.BigInt(32)
-        ),
-        JSBI.BigInt(
-          this.buffer[this.position] +
-          this.buffer[this.position + 1] * 2 ** 8 +
-          this.buffer[this.position + 2] * 2 ** 16 +
-          this.buffer[this.position + 3] * 2 ** 24
-        )
-      );
-
-      this.position += 8;
-
-      callback(result);
-    });
-  }
-
-  readInt64LE(callback: (data: number) => void) {
-    this.awaitData(8, () => {
-      const data = Math.pow(2, 32) * this.buffer.readInt32LE(this.position + 4) + ((this.buffer[this.position + 4] & 0x80) === 0x80 ? 1 : -1) * this.buffer.readUInt32LE(this.position);
-      this.position += 8;
-      callback(data);
-    });
-  }
-
-  readInt64BE(callback: (data: number) => void) {
-    this.awaitData(8, () => {
-      const data = Math.pow(2, 32) * this.buffer.readInt32BE(this.position) + ((this.buffer[this.position] & 0x80) === 0x80 ? 1 : -1) * this.buffer.readUInt32BE(this.position + 4);
-      this.position += 8;
-      callback(data);
-    });
-  }
-
-  readBigUInt64LE(callback: (data: JSBI) => void) {
-    this.awaitData(8, () => {
-      const low = JSBI.BigInt(this.buffer.readUInt32LE(this.position));
-      const high = JSBI.BigInt(this.buffer.readUInt32LE(this.position + 4));
-
-      this.position += 8;
-
-      callback(JSBI.add(low, JSBI.leftShift(high, JSBI.BigInt(32))));
-    });
-  }
-
-  readUInt64LE(callback: (data: number) => void) {
-    this.awaitData(8, () => {
-      const data = Math.pow(2, 32) * this.buffer.readUInt32LE(this.position + 4) + this.buffer.readUInt32LE(this.position);
-      this.position += 8;
-      callback(data);
-    });
-  }
-
-  readUInt64BE(callback: (data: number) => void) {
-    this.awaitData(8, () => {
-      const data = Math.pow(2, 32) * this.buffer.readUInt32BE(this.position) + this.buffer.readUInt32BE(this.position + 4);
-      this.position += 8;
-      callback(data);
-    });
-  }
-
-  readFloatLE(callback: (data: number) => void) {
-    this.awaitData(4, () => {
-      const data = this.buffer.readFloatLE(this.position);
-      this.position += 4;
-      callback(data);
-    });
-  }
-
-  readFloatBE(callback: (data: number) => void) {
-    this.awaitData(4, () => {
-      const data = this.buffer.readFloatBE(this.position);
-      this.position += 4;
-      callback(data);
-    });
-  }
-
-  readDoubleLE(callback: (data: number) => void) {
-    this.awaitData(8, () => {
-      const data = this.buffer.readDoubleLE(this.position);
-      this.position += 8;
-      callback(data);
-    });
-  }
-
-  readDoubleBE(callback: (data: number) => void) {
-    this.awaitData(8, () => {
-      const data = this.buffer.readDoubleBE(this.position);
-      this.position += 8;
-      callback(data);
-    });
-  }
-
-  readUInt24LE(callback: (data: number) => void) {
-    this.awaitData(3, () => {
-      const low = this.buffer.readUInt16LE(this.position);
-      const high = this.buffer.readUInt8(this.position + 2);
-
-      this.position += 3;
-
-      callback(low | (high << 16));
-    });
-  }
-
-  readUInt40LE(callback: (data: number) => void) {
-    this.awaitData(5, () => {
-      const low = this.buffer.readUInt32LE(this.position);
-      const high = this.buffer.readUInt8(this.position + 4);
-
-      this.position += 5;
-
-      callback((0x100000000 * high) + low);
-    });
-  }
-
-  readUNumeric64LE(callback: (data: number) => void) {
-    this.awaitData(8, () => {
-      const low = this.buffer.readUInt32LE(this.position);
-      const high = this.buffer.readUInt32LE(this.position + 4);
-
-      this.position += 8;
-
-      callback((0x100000000 * high) + low);
-    });
-  }
-
-  readUNumeric96LE(callback: (data: number) => void) {
-    this.awaitData(12, () => {
-      const dword1 = this.buffer.readUInt32LE(this.position);
-      const dword2 = this.buffer.readUInt32LE(this.position + 4);
-      const dword3 = this.buffer.readUInt32LE(this.position + 8);
-
-      this.position += 12;
-
-      callback(dword1 + (0x100000000 * dword2) + (0x100000000 * 0x100000000 * dword3));
-    });
-  }
-
-  readUNumeric128LE(callback: (data: number) => void) {
-    this.awaitData(16, () => {
-      const dword1 = this.buffer.readUInt32LE(this.position);
-      const dword2 = this.buffer.readUInt32LE(this.position + 4);
-      const dword3 = this.buffer.readUInt32LE(this.position + 8);
-      const dword4 = this.buffer.readUInt32LE(this.position + 12);
-
-      this.position += 16;
-
-      callback(dword1 + (0x100000000 * dword2) + (0x100000000 * 0x100000000 * dword3) + (0x100000000 * 0x100000000 * 0x100000000 * dword4));
-    });
-  }
-
-  // Variable length data
-
-  readBuffer(length: number, callback: (data: Buffer) => void) {
-    this.awaitData(length, () => {
-      const data = this.buffer.slice(this.position, this.position + length);
-      this.position += length;
-      callback(data);
-    });
-  }
-
-  // Read a Unicode String (BVARCHAR)
-  readBVarChar(callback: (data: string) => void) {
-    this.readUInt8((length) => {
-      this.readBuffer(length * 2, (data) => {
-        callback(data.toString('ucs2'));
-      });
-    });
-  }
-
-  // Read a Unicode String (USVARCHAR)
-  readUsVarChar(callback: (data: string) => void) {
-    this.readUInt16LE((length) => {
-      this.readBuffer(length * 2, (data) => {
-        callback(data.toString('ucs2'));
-      });
-    });
-  }
-
-  // Read binary data (BVARBYTE)
-  readBVarByte(callback: (data: Buffer) => void) {
-    this.readUInt8((length) => {
-      this.readBuffer(length, callback);
-    });
-  }
-
-  // Read binary data (USVARBYTE)
-  readUsVarByte(callback: (data: Buffer) => void) {
-    this.readUInt16LE((length) => {
-      this.readBuffer(length, callback);
-    });
+  startTokenReader(reader: TokenReader): Token {
+    this.position += 1;
+    this.tokenReader = reader;
+    return reader.read(this);
   }
 }
 

@@ -1,11 +1,15 @@
 version: "{build}"
 
+# Newer Node.js releases require Windows 10 / Windows Server 2016 or higher.
+# The default AppVeyor image (Visual Studio 2015) runs on Windows Server 2012 R2,
+# so pin a newer image. SQL Server 2017 is still pre-installed on this one.
+image: Visual Studio 2022
+
 environment:
   matrix:
-    - nodejs_version: "12"
-    - nodejs_version: "14"
-    - nodejs_version: "16"
-    - nodejs_version: "18"
+    - nodejs_version: "22"
+    - nodejs_version: "24"
+    - nodejs_version: "26"
 
 branches:
   only:
@@ -14,7 +18,7 @@ branches:
     - /v\d+\.\d+\.\d+/
 
 install:
-  - ps: Update-NodeJsInstallation (Get-NodeJsLatestBuild $env:nodejs_version)
+  - ps: Update-NodeJsInstallation (Get-NodeJsLatestBuild $env:nodejs_version) x64
   - npm install
 
 services:
@@ -31,64 +35,38 @@ before_test:
   - sc config sqlbrowser start= auto
   - net start sqlbrowser
 
-  - mkdir C:\Users\appveyor\.tedious
-  - ps: >-
-      Set-Content -Value $('{
-        "config": {
-          "server": "localhost",
-          "authentication": {
-            "type": "default",
-            "options": {
-              "userName": "sa",
-              "password": "Password12!"
-            }
-          },
-          "options": {
-            "database": "master",
-            "trustServerCertificate": true
-          }
-        },
-
-        "ntlm": {
-          "server": "localhost",
-          "authentication": {
-            "type": "ntlm",
-            "options": {
-              "userName": "' + $env:username + '",
-              "password": "' + [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "DefaultPassword", '') + '",
-              "domain": "' + $env:computername + '"
-            }
-          },
-          "options": {
-            "database": "master",
-            "trustServerCertificate": true
-          }
-        }
-      }') -Path C:\Users\appveyor\.tedious\test-connection.json
-
-
 test_script:
   - node --version
   - npm --version
 
-  - cmd: |
-      SET EXITVAL=0
+  - pwsh: |-
+      $ErrorActionPreference = "Stop"
 
-      npm run-script test || SET EXITVAL=1
+      npm run-script test
+      if ($LastExitCode -ne 0) { $host.SetShouldExit($LastExitCode) }
 
-      SET TEDIOUS_TDS_VERSION=7_4
-      npm run-script test-integration || SET EXITVAL=1
+      Copy-Item -Force test/config.appveyor.ts test/config.ts
 
-      SET TEDIOUS_TDS_VERSION=7_3_B
-      npm run-script test-integration || SET EXITVAL=1
+      $env:NTLM_USERNAME = $env:USERNAME
+      $env:NTLM_PASSWORD = [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "DefaultPassword", '')
+      $env:NTLM_DOMAIN = $env:COMPUTERNAME
 
-      SET TEDIOUS_TDS_VERSION=7_3_A
-      npm run-script test-integration || SET EXITVAL=1
+      $env:TEDIOUS_TDS_VERSION = '7_4'
+      npm run-script test-integration
+      if ($LastExitCode -ne 0) { $host.SetShouldExit($LastExitCode) }
 
-      SET TEDIOUS_TDS_VERSION=7_2
-      npm run-script test-integration || SET EXITVAL=1
+      $env:TEDIOUS_TDS_VERSION = '7_3_B'
+      npm run-script test-integration
+      if ($LastExitCode -ne 0) { $host.SetShouldExit($LastExitCode) }
 
-      SET TEDIOUS_TDS_VERSION=7_1
-      npm run-script test-integration || SET EXITVAL=1
+      $env:TEDIOUS_TDS_VERSION = '7_3_A'
+      npm run-script test-integration
+      if ($LastExitCode -ne 0) { $host.SetShouldExit($LastExitCode) }
 
-      EXIT /B %EXITVAL%
+      $env:TEDIOUS_TDS_VERSION = '7_2'
+      npm run-script test-integration
+      if ($LastExitCode -ne 0) { $host.SetShouldExit($LastExitCode) }
+
+      $env:TEDIOUS_TDS_VERSION = '7_1'
+      npm run-script test-integration
+      if ($LastExitCode -ne 0) { $host.SetShouldExit($LastExitCode) }

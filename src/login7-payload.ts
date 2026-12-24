@@ -1,4 +1,4 @@
-import { sprintf } from 'sprintf-js';
+import { formatHex } from './format-hex';
 import { versions } from './tds-versions';
 
 const FLAGS_1 = {
@@ -78,31 +78,37 @@ interface Options {
   s2.2.6.3
  */
 class Login7Payload {
-  tdsVersion: number;
-  packetSize: number;
-  clientProgVer: number;
-  clientPid: number;
-  connectionId: number;
-  clientTimeZone: number;
-  clientLcid: number;
+  declare tdsVersion: number;
+  declare packetSize: number;
+  declare clientProgVer: number;
+  declare clientPid: number;
+  declare connectionId: number;
+  declare clientTimeZone: number;
+  declare clientLcid: number;
 
-  readOnlyIntent: boolean;
-  initDbFatal: boolean;
+  declare readOnlyIntent: boolean;
+  declare initDbFatal: boolean;
 
-  userName: string | undefined;
-  password: string | undefined;
-  serverName: string | undefined;
-  appName: string | undefined;
-  hostname: string | undefined;
-  libraryName: string | undefined;
-  language: string | undefined;
-  database: string | undefined;
-  clientId: Buffer | undefined;
-  sspi: Buffer | undefined;
-  attachDbFile: string | undefined;
-  changePassword: string | undefined;
+  declare userName: string | undefined;
+  declare password: string | undefined;
+  declare serverName: string | undefined;
+  declare appName: string | undefined;
+  declare hostname: string | undefined;
+  declare libraryName: string | undefined;
+  declare language: string | undefined;
+  declare database: string | undefined;
+  declare clientId: Buffer | undefined;
+  declare sspi: Buffer | undefined;
+  declare attachDbFile: string | undefined;
+  declare changePassword: string | undefined;
 
-  fedAuth: { type: 'ADAL', echo: boolean, workflow: 'default' | 'integrated' } | { type: 'SECURITYTOKEN', echo: boolean, fedAuthToken: string } | undefined;
+  declare fedAuth: { type: 'ADAL', echo: boolean, workflow: 'default' | 'integrated' } | { type: 'SECURITYTOKEN', echo: boolean, fedAuthToken: string } | undefined;
+
+  /**
+   * The highest VECTORSUPPORT version to request, or `undefined` to not
+   * request vector support.
+   */
+  declare vectorSupportVersion: number | undefined;
 
   constructor({ tdsVersion, packetSize, clientProgVer, clientPid, connectionId, clientTimeZone, clientLcid }: Options) {
     this.tdsVersion = tdsVersion;
@@ -117,6 +123,7 @@ class Login7Payload {
     this.initDbFatal = false;
 
     this.fedAuth = undefined;
+    this.vectorSupportVersion = undefined;
 
     this.userName = undefined;
     this.password = undefined;
@@ -134,7 +141,7 @@ class Login7Payload {
 
   toBuffer() {
     const fixedData = Buffer.alloc(94);
-    const buffers = [fixedData];
+    const buffers: Buffer[] = [fixedData];
 
     let offset = 0;
     let dataOffset = fixedData.length;
@@ -251,15 +258,28 @@ class Login7Payload {
     }
 
     // (ibUnused / ibExtension): 2-byte
+    // For TDS 7.4+, this points to a 4-byte offset (ibFeatureExtLong) in the data section.
+    // The actual FeatureExt data is placed at the END of the packet per MS-TDS spec.
     offset = fixedData.writeUInt16LE(dataOffset, offset);
 
     // (cchUnused / cbExtension): 2-byte
-    const extensions = this.buildFeatureExt();
-    offset = fixedData.writeUInt16LE(4, offset);
-    const extensionOffset = Buffer.alloc(4);
-    extensionOffset.writeUInt32LE(dataOffset += 4, 0);
-    dataOffset += extensions.length;
-    buffers.push(extensionOffset, extensions);
+    // For TDS 7.4+, this is the size of the ibFeatureExtLong offset pointer (4 bytes).
+    // The actual FeatureExt data is appended at the end of the packet, not here.
+    // We'll store the FeatureExt data to append at the end after all other variable data.
+    let featureExtData: Buffer | undefined;
+    let extensionOffsetBuffer: Buffer | undefined;
+    if (this.tdsVersion >= versions['7_4']) {
+      featureExtData = this.buildFeatureExt();
+      // cbExtension = 4 (size of the ibFeatureExtLong pointer, not the FeatureExt data)
+      offset = fixedData.writeUInt16LE(4, offset);
+      // Reserve space for the 4-byte offset pointer; we'll fill in the actual offset later
+      extensionOffsetBuffer = Buffer.alloc(4);
+      buffers.push(extensionOffsetBuffer);
+      dataOffset += 4;
+    } else {
+      // For TDS < 7.4, these are unused fields
+      offset = fixedData.writeUInt16LE(0, offset);
+    }
 
     // ibCltIntName: 2-byte
     offset = fixedData.writeUInt16LE(dataOffset, offset);
@@ -324,6 +344,7 @@ class Login7Payload {
       }
 
       buffers.push(this.sspi);
+      dataOffset += this.sspi.length;
     } else {
       offset = fixedData.writeUInt16LE(0, offset);
     }
@@ -363,6 +384,15 @@ class Login7Payload {
       fixedData.writeUInt32LE(this.sspi.length, offset);
     } else {
       fixedData.writeUInt32LE(0, offset);
+    }
+
+    // Per MS-TDS spec, FeatureExt data must be at the END of the packet,
+    // after all other variable-length data.
+    if (featureExtData && extensionOffsetBuffer) {
+      // Update the ibFeatureExtLong offset to point to where FeatureExt will be
+      extensionOffsetBuffer.writeUInt32LE(dataOffset, 0);
+      // Append FeatureExt data at the end
+      buffers.push(featureExtData);
     }
 
     const data = Buffer.concat(buffers);
@@ -412,15 +442,25 @@ class Login7Payload {
       }
     }
 
-    if (this.tdsVersion >= versions['7_4']) {
-      // Signal UTF-8 support: Value 0x0A, bit 0 must be set to 1. Added in TDS 7.4.
-      const UTF8_SUPPORT_FEATURE_ID = 0x0a;
-      const UTF8_SUPPORT_CLIENT_SUPPORTS_UTF8 = 0x01;
-      const buf = Buffer.alloc(6);
-      buf.writeUInt8(UTF8_SUPPORT_FEATURE_ID, 0);
-      buf.writeUInt32LE(1, 1);
-      buf.writeUInt8(UTF8_SUPPORT_CLIENT_SUPPORTS_UTF8, 5);
-      buffers.push(buf);
+    // Signal UTF-8 support: Value 0x0A, bit 0 must be set to 1. Added in TDS 7.4.
+    const UTF8_SUPPORT_FEATURE_ID = 0x0a;
+    const UTF8_SUPPORT_CLIENT_SUPPORTS_UTF8 = 0x01;
+    const buf = Buffer.alloc(6);
+    buf.writeUInt8(UTF8_SUPPORT_FEATURE_ID, 0);
+    buf.writeUInt32LE(1, 1);
+    buf.writeUInt8(UTF8_SUPPORT_CLIENT_SUPPORTS_UTF8, 5);
+    buffers.push(buf);
+
+    // Signal vector support: Value 0x0E, the single data byte is the highest
+    // VECTORSUPPORT version the client supports. Without it, the server
+    // exchanges `vector` values as JSON text in `varchar(max)`.
+    if (this.vectorSupportVersion !== undefined) {
+      const VECTOR_SUPPORT_FEATURE_ID = 0x0e;
+      const vectorSupportBuf = Buffer.alloc(6);
+      vectorSupportBuf.writeUInt8(VECTOR_SUPPORT_FEATURE_ID, 0);
+      vectorSupportBuf.writeUInt32LE(1, 1);
+      vectorSupportBuf.writeUInt8(this.vectorSupportVersion, 5);
+      buffers.push(vectorSupportBuf);
     }
 
     buffers.push(Buffer.from([FEATURE_EXT_TERMINATOR]));
@@ -466,19 +506,18 @@ class Login7Payload {
 
   toString(indent = '') {
     return indent + 'Login7 - ' +
-      sprintf('TDS:0x%08X, PacketSize:0x%08X, ClientProgVer:0x%08X, ClientPID:0x%08X, ConnectionID:0x%08X',
-              this.tdsVersion, this.packetSize, this.clientProgVer, this.clientPid, this.connectionId
-      ) + '\n' + indent + '         ' +
-      sprintf('Flags1:0x%02X, Flags2:0x%02X, TypeFlags:0x%02X, Flags3:0x%02X, ClientTimezone:%d, ClientLCID:0x%08X',
-              this.buildOptionFlags1(), this.buildOptionFlags2(), this.buildTypeFlags(), this.buildOptionFlags3(), this.clientTimeZone, this.clientLcid
-      ) + '\n' + indent + '         ' +
-      sprintf("Hostname:'%s', Username:'%s', Password:'%s', AppName:'%s', ServerName:'%s', LibraryName:'%s'",
-              this.hostname, this.userName, this.password, this.appName, this.serverName, this.libraryName
-      ) + '\n' + indent + '         ' +
-      sprintf("Language:'%s', Database:'%s', SSPI:'%s', AttachDbFile:'%s', ChangePassword:'%s'",
-              this.language, this.database, this.sspi, this.attachDbFile, this.changePassword
-      );
+      `TDS:0x${formatHex(this.tdsVersion, 8)}, PacketSize:0x${formatHex(this.packetSize, 8)}, ClientProgVer:0x${formatHex(this.clientProgVer, 8)}, ClientPID:0x${formatHex(this.clientPid, 8)}, ConnectionID:0x${formatHex(this.connectionId, 8)}` +
+      '\n' + indent + '         ' +
+      `Flags1:0x${formatHex(this.buildOptionFlags1(), 2)}, Flags2:0x${formatHex(this.buildOptionFlags2(), 2)}, TypeFlags:0x${formatHex(this.buildTypeFlags(), 2)}, Flags3:0x${formatHex(this.buildOptionFlags3(), 2)}, ClientTimezone:${this.clientTimeZone}, ClientLCID:0x${formatHex(this.clientLcid, 8)}` +
+      '\n' + indent + '         ' +
+      `Hostname:'${this.hostname}', Username:'${this.userName}', Password:'${redact(this.password)}', AppName:'${this.appName}', ServerName:'${this.serverName}', LibraryName:'${this.libraryName}'` +
+      '\n' + indent + '         ' +
+      `Language:'${this.language}', Database:'${this.database}', SSPI:'${this.sspi}', AttachDbFile:'${this.attachDbFile}', ChangePassword:'${redact(this.changePassword)}'`;
   }
+}
+
+function redact(value: string | undefined) {
+  return value === undefined ? 'undefined' : '********';
 }
 
 export default Login7Payload;

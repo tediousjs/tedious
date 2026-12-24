@@ -5,9 +5,9 @@ import { writeToTrackingBuffer } from './all-headers';
   s2.2.6.6
  */
 class SqlBatchPayload implements Iterable<Buffer> {
-  sqlText: string;
-  txnDescriptor: Buffer;
-  options: { tdsVersion: string };
+  declare sqlText: string;
+  declare txnDescriptor: Buffer;
+  declare options: { tdsVersion: string };
 
   constructor(sqlText: string, txnDescriptor: Buffer, options: { tdsVersion: string }) {
     this.sqlText = sqlText;
@@ -17,7 +17,7 @@ class SqlBatchPayload implements Iterable<Buffer> {
 
   *[Symbol.iterator]() {
     if (this.options.tdsVersion >= '7_2') {
-      const buffer = new WritableTrackingBuffer(18, 'ucs2');
+      const buffer = new WritableTrackingBuffer();
       const outstandingRequestCount = 1;
 
       writeToTrackingBuffer(buffer, this.txnDescriptor, outstandingRequestCount);

@@ -1,62 +1,120 @@
 # Tedious (node implementation of TDS)
-[![Dependency Status](https://david-dm.org/tediousjs/tedious.svg)](https://david-dm.org/tediousjs/tedious) [![NPM version](https://badge.fury.io/js/tedious.svg)](http://badge.fury.io/js/tedious) [![Build Status](https://secure.travis-ci.org/tediousjs/tedious.svg)](http://travis-ci.org/tediousjs/tedious) [![Build Status](https://ci.appveyor.com/api/projects/status/ike3p58hljpyffrl?svg=true)](https://ci.appveyor.com/project/tediousjs/tedious) [![Slack Status](https://tediousjs-slack.herokuapp.com/badge.svg)](https://tediousjs-slack.herokuapp.com/)[![Code Coverage](https://codecov.io/gh/tediousjs/tedious/badge.svg)](https://codecov.io/gh/tediousjs/tedious)
+[![NPM version](https://badge.fury.io/js/tedious.svg)](http://badge.fury.io/js/tedious) [![Build Status](https://ci.appveyor.com/api/projects/status/ike3p58hljpyffrl?svg=true)](https://ci.appveyor.com/project/tediousjs/tedious) [![Code Coverage](https://codecov.io/gh/tediousjs/tedious/badge.svg)](https://codecov.io/gh/tediousjs/tedious)
 
-
-Tedious is a pure-Javascript implementation of the [TDS protocol](http://msdn.microsoft.com/en-us/library/dd304523.aspx),
+Tedious is a pure-Javascript implementation of the [TDS protocol](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds),
 which is used to interact with instances of Microsoft's SQL Server. It is intended to be a fairly slim implementation of the protocol, with not too much additional functionality.
-
-**NOTE: New columns are nullable by default as of version 1.11.0**
-
-Previous behavior can be restored using `config.options.enableAnsiNullDefault = false`. See [pull request 230](https://github.com/tediousjs/tedious/pull/230).
-
-**NOTE: Default login behavior has changed slightly as of version 1.2**
 
 See the [changelog](https://github.com/tediousjs/tedious/releases) for version history.
 
-
 ### Supported TDS versions
 
-- TDS 7.4 (SQL Server 2012/2014/2016/2017)
+- TDS 8.0 (SQL Server 2022 and later; requires `options.encrypt: 'strict'`)
+- TDS 7.4 (SQL Server 2012/2014/2016/2017/2019/2022/2025)
 - TDS 7.3.B (SQL Server 2008 R2)
 - TDS 7.3.A (SQL Server 2008)
 - TDS 7.2 (SQL Server 2005)
-- TDS 7.1 (SQL Server 2000)
+- TDS 7.1 (SQL Server 2000) - *deprecated, support will be removed in a future version*
 
 ## Installation
 
-Node.js is a prerequisite for installing tedious. Once you have installed [Node.js](https://nodejs.org/), installing tedious is simple:
+Tedious requires [Node.js 22 or later](https://nodejs.org/). Install the package with:
 
-    npm install tedious
+```sh
+npm install tedious
+```
 
-## Getting Started
-- [Node.js + macOS](https://www.microsoft.com/en-us/sql-server/developer-get-started/node/mac/)
-- [Node.js + Red Hat Enterprise Linux](https://www.microsoft.com/en-us/sql-server/developer-get-started/node/rhel/)
-- [Node.js + SUSE Linux Enterprise Server](https://www.microsoft.com/en-us/sql-server/developer-get-started/node/sles/)
-- [Node.js + Ubuntu](https://www.microsoft.com/en-us/sql-server/developer-get-started/node/ubuntu/)
-- [Node.js + Windows](https://www.microsoft.com/en-us/sql-server/developer-get-started/node/windows/)
+## Getting started
+
+Platform-specific guides are available for:
+
+- [Node.js SQL Server Guide](https://learn.microsoft.com/en-us/sql/connect/node-js/node-js-driver-for-sql-server)
+- [Node.js + macOS](https://learn.microsoft.com/en-us/sql/connect/node-js/step-1-configure-development-environment-for-node-js-development#macos)
+- [Node.js + Red Hat Enterprise Linux](https://learn.microsoft.com/en-us/sql/linux/install-upgrade/quickstart-install-red-hat)
+- [Node.js + SUSE Linux Enterprise Server](https://learn.microsoft.com/en-us/sql/linux/install-upgrade/quickstart-install-suse)
+- [Node.js + Ubuntu](https://learn.microsoft.com/en-us/sql/connect/node-js/step-1-configure-development-environment-for-node-js-development#ubuntu-linux)
+- [Node.js + Windows](https://learn.microsoft.com/en-us/sql/connect/node-js/step-1-configure-development-environment-for-node-js-development#windows)
+
+Create a connection using your SQL Server host and credentials, then execute a
+request. This example reads credentials from environment variables; set them
+before running the script.
+
+```js
+const { Connection, Request } = require('tedious');
+
+const connection = new Connection({
+  server: process.env.DB_SERVER,
+  authentication: {
+    type: 'default',
+    options: {
+      userName: process.env.DB_USER,
+      password: process.env.DB_PASSWORD
+    }
+  },
+  options: {
+    database: process.env.DB_DATABASE
+  }
+});
+
+connection.on('error', (error) => {
+  console.error('Connection error:', error);
+});
+
+connection.connect((error) => {
+  if (error) {
+    console.error('Connection failed:', error);
+    return;
+  }
+
+  const request = new Request('SELECT 1 AS value', (error) => {
+    if (error) {
+      console.error('Query failed:', error);
+    }
+    connection.close();
+  });
+
+  request.on('row', (columns) => {
+    console.log(columns[0].value);
+  });
+
+  connection.execSql(request);
+});
+```
+
+Encryption and server certificate validation are enabled by default. Local or
+Docker SQL Server instances often use self-signed certificates; for development
+only, set `trustServerCertificate: true` in `options` to bypass certificate validation.
+
+For TDS 8.0 with SQL Server 2022 or later, set `encrypt: 'strict'` in `options`;
+leave `tdsVersion` at its default. Strict encryption requires a
+valid server certificate; `trustServerCertificate` does not bypass certificate
+validation in this mode. See the
+[API documentation](https://tediousjs.github.io/tedious/) and
+[examples](https://github.com/tediousjs/tedious/tree/master/examples) for more options and usage patterns.
 
 <a name="documentation"></a>
 ## Documentation
-More documentation and code samples are available at [tediousjs.github.io/tedious/](http://tediousjs.github.io/tedious/)
+More documentation and code samples are available at [tediousjs.github.io/tedious/](https://tediousjs.github.io/tedious/)
+
+### Authentication deprecation
+
+`azure-active-directory-password` authentication is deprecated and will be removed in a future version.
+Use `token-credential` authentication with a suitable credential from [`@azure/identity`](https://www.npmjs.com/package/@azure/identity) instead.
 
 <a name="name"></a>
 ## Name
 _Tedious_ is simply derived from a fast, slightly garbled, pronunciation of the letters T, D and S.
 
-## Developer Survey
-
-We'd like to learn more about how you use tedious:
-
-<a href="https://aka.ms/mssqltedioussurvey"><img style="float: right;"  height="67" width="156" src="https://sqlchoice.blob.core.windows.net/sqlchoice/static/images/survey.png"></a>
-
 <a name="contributing"></a>
 ## Contributing
-We welcome contributions from the community. Feel free to checkout the code and submit pull requests.
+We welcome contributions from the community. Feel free to check out the code and submit pull requests.
+
+## Security
+Please report security vulnerabilities privately. See our [security policy](SECURITY.md) for reporting instructions.
 
 <a name="license"></a>
 ## License
 
-Copyright (c) 2010-2021 Mike D Pilsbury
+Copyright (c) 2010-2026 Mike D Pilsbury
 
 The MIT License
 

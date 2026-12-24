@@ -1,18 +1,22 @@
-import fs from 'fs';
-import { homedir } from 'os';
 import { assert } from 'chai';
 
 import Connection from '../../src/connection';
 import Request from '../../src/request';
 import { Flags } from '../../src/collation';
 import { TYPES } from '../../src/data-type';
+import { debugOptionsFromEnv } from '../helpers/debug-options-from-env';
+
+import defaultConfig from '../config';
 
 function getConfig() {
-  const { config } = JSON.parse(
-    fs.readFileSync(homedir() + '/.tedious/test-connection.json', 'utf8')
-  );
-
-  config.options.tdsVersion = process.env.TEDIOUS_TDS_VERSION;
+  const config = {
+    ...defaultConfig,
+    options: {
+      ...defaultConfig.options,
+      debug: debugOptionsFromEnv(),
+      tdsVersion: process.env.TEDIOUS_TDS_VERSION
+    }
+  };
 
   return config;
 }
@@ -33,6 +37,11 @@ describe('Database Collation Support', function() {
     connection.once('databaseChange', (databaseName) => {
       originalDatabaseName = databaseName;
     });
+
+    if (process.env.TEDIOUS_DEBUG) {
+      connection.on('debug', console.log);
+    }
+
     connection.connect(done);
   });
 
@@ -267,7 +276,7 @@ describe('Database Collation Support', function() {
 
   describe('TVP parameter', function() {
     beforeEach(function() {
-      if (getConfig().options.tdsVersion < '7_3_A') {
+      if (process.env.TEDIOUS_TDS_VERSION && process.env.TEDIOUS_TDS_VERSION < '7_3_A') {
         this.skip();
       }
     });
