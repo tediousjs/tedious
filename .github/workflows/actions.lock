@@ -23,6 +23,9 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'codecov/codecov-action@v7.1.1'
         - 'tediousjs/setup-sqlserver@v4.1.1'
+    '.github/workflows/publish.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v7.1.0'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'

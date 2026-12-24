@@ -1,0 +1,106 @@
+name: Publish
+
+# Publishes a new version of tedious to the `next` dist-tag on npm, together
+# with its git tag and GitHub release. Releases are only ever started by hand:
+# merging to `master` publishes nothing, so changes can be collected and
+# released together. `release.yml` later promotes `next` to `latest`.
+#
+# By default this is a dry run, which only writes the next version and its
+# release notes to the run's summary. Untick `dry-run` to publish. The `npm`
+# environment is only entered after the preview, so if it has required
+# reviewers, they see what is about to be released before they approve it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Dry run: only show what the release would contain'
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  preview:
+    name: Preview
+    runs-on: ubuntu-latest
+
+    permissions:
+      actions: read # to check the test results of the commit
+      contents: write # semantic-release checks that it could push, even in a dry run
+
+    outputs:
+      version: ${{ steps.preview.outputs.version }}
+
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Use Node.js 22
+      uses: actions/setup-node@v7.1.0
+      with:
+        node-version: 22
+        cache: 'npm'
+
+    - run: npm ci
+
+    - name: Preview the release
+      id: preview
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: node .github/scripts/preview-release.mjs
+
+    - name: Check that the SQL Server tests passed for this commit
+      if: ${{ !inputs.dry-run && steps.preview.outputs.version != '' }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/check-tests-passed.sh
+
+  publish:
+    name: Publish
+    needs: preview
+    if: ${{ !inputs.dry-run && needs.preview.outputs.version != '' }}
+    runs-on: ubuntu-latest
+    environment: npm
+
+    concurrency:
+      group: ${{ github.workflow }}
+      cancel-in-progress: false
+
+    permissions:
+      contents: write # to be able to publish a GitHub release
+      issues: write # to be able to comment on released issues
+      pull-requests: write # to be able to comment on released pull requests
+      id-token: write # to publish via npm trusted publishing (OIDC) with provenance
+
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+
+    # semantic-release skips the release but still succeeds in this case.
+    - name: Check that the branch has not moved since the preview
+      run: |
+        head=$(git ls-remote origin "refs/heads/$GITHUB_REF_NAME" | cut -f 1)
+        if [[ "$head" != "$GITHUB_SHA" ]]; then
+          echo "::error::$GITHUB_REF_NAME is now at $head, but the preview was for $GITHUB_SHA. Start a new run."
+          exit 1
+        fi
+
+    # No npm cache here: the job that publishes only uses what it downloads
+    # from the registry itself.
+    - name: Use Node.js 22
+      uses: actions/setup-node@v7.1.0
+      with:
+        node-version: 22
+        package-manager-cache: false
+
+    - run: npm ci
+
+    - name: Verify the integrity of provenance attestations and registry signatures for installed dependencies
+      run: npm audit signatures
+
+    - env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: npm run semantic-release
