@@ -19,6 +19,16 @@ class MessageIO extends EventEmitter {
   // assignment at the bottom of this file would clobber named exports for CJS consumers.)
   static readonly MAX_TLS_SEND_FRAGMENT_SIZE = 16384;
 
+  static logTlsNegotiated(debug: Debug, socket: tls.TLSSocket) {
+    const cipher = socket.getCipher();
+    const details = [
+      'protocol: ' + (socket.getProtocol() ?? 'unknown'),
+      'cipher: ' + (cipher ? cipher.name : 'unknown'),
+      'ALPN: ' + (socket.alpnProtocol || 'none')
+    ];
+    debug.log('TLS negotiated (' + details.join(', ') + ')');
+  }
+
   declare socket: Socket;
   declare debug: Debug;
 
@@ -110,10 +120,7 @@ class MessageIO extends EventEmitter {
           this.socket.destroy(err);
         });
 
-        const cipher = securePair.cleartext.getCipher();
-        if (cipher) {
-          this.debug.log('TLS negotiated (' + cipher.name + ', ' + cipher.version + ')');
-        }
+        MessageIO.logTlsNegotiated(this.debug, securePair.cleartext);
 
         this.emit('secure', securePair.cleartext);
 
