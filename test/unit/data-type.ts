@@ -900,6 +900,22 @@ describe('Money', function() {
       const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
     });
+
+    it('rounds `number` values to ten-thousandths, halves away from zero', function() {
+      const cases: [number, string][] = [
+        [333.34, '0000000018dd3200'], // 3333400
+        [19.99, '00000000dc0c0300'], // 199900
+        [-19.99, 'ffffffff24f3fcff'], // -199900
+        [1.23455, '000000003a300000'], // 12346
+        [-1.23455, 'ffffffffc6cfffff'], // -12346
+        [-21904333.2096, 'cdffffff00000000'] // -219043332096
+      ];
+
+      for (const [value, hex] of cases) {
+        const buffer = serialize(TYPES.Money, { value }, options).data;
+        assert.deepEqual(buffer, Buffer.from(hex, 'hex'), String(value));
+      }
+    });
   });
 
   describe('.writeTypeInfo', function() {
@@ -1390,6 +1406,21 @@ describe('SmallMoney', function() {
 
       const buffer = serialize(type, parameterValue, optionsWithUTCFalse).data;
       assert.deepEqual(buffer, expected);
+    });
+
+    it('rounds `number` values to ten-thousandths, halves away from zero', function() {
+      const cases: [number, string][] = [
+        [333.34, '18dd3200'], // 3333400
+        [19.99, 'dc0c0300'], // 199900
+        [-19.99, '24f3fcff'], // -199900
+        [1.23455, '3a300000'], // 12346
+        [-1.23455, 'c6cfffff'] // -12346
+      ];
+
+      for (const [value, hex] of cases) {
+        const buffer = serialize(TYPES.SmallMoney, { value }, options).data;
+        assert.deepEqual(buffer, Buffer.from(hex, 'hex'), String(value));
+      }
     });
 
     describe('.validate', function() {
