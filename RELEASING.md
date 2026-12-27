@@ -43,7 +43,7 @@ Do not open a pull request from `beta` to `master`. Squashing it would turn the 
 
 The [Update beta](https://github.com/tediousjs/tedious/actions/workflows/update-beta.yml) workflow merges `master` into `beta` every day. You can also run it by hand, for example to get a fix into the next beta version.
 
-If it fails because of conflicting changes, merge the branches by hand:
+If there are conflicting changes, the workflow opens an issue that lists the affected files. To resolve them, merge the branches by hand:
 
 ```sh
 git fetch origin
@@ -53,6 +53,8 @@ git merge origin/master
 # Resolve the conflicts and commit the merge
 git push origin beta
 ```
+
+The issue is closed the next time the workflow runs.
 
 ## Setup
 
