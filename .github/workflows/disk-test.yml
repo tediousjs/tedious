@@ -1,0 +1,36 @@
+name: Disk test (temporary)
+on:
+  push:
+    branches: [ "claude/sqlserver-windows-disk" ]
+permissions: {}
+jobs:
+  test:
+    name: SQL Server ${{ matrix.v }} on 8K disk, ${{ matrix.n }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 14
+      matrix:
+        v: [2016, 2017, 2019, 2022, 2025]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+    # Runners with 4 KB sectors always work, so only spend time on the others.
+    - id: disk
+      shell: powershell
+      run: |
+        $size = (Get-Partition -DriveLetter C | Get-Disk).PhysicalSectorSize
+        "C: has $size byte sectors"
+        "size=$size" >> $env:GITHUB_OUTPUT
+    - if: steps.disk.outputs.size != '4096'
+      uses: tediousjs/setup-sqlserver@v4.1.1
+      with:
+        sqlserver-version: ${{ matrix.v }}
+        install-updates: true
+        install-arguments: /INSTALLSQLDATADIR="D:\SQLServer"
+    - if: steps.disk.outputs.size != '4096'
+      shell: powershell
+      run: |
+        Restart-Service MSSQLSERVER
+        sqlcmd -S localhost -U sa -P 'yourStrong(!)Password' -C -b -Q "SET NOCOUNT ON; SELECT @@VERSION; CREATE DATABASE t; SELECT physical_name FROM sys.master_files"
+        "sqlcmd exit $LASTEXITCODE"; exit $LASTEXITCODE

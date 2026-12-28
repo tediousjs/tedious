@@ -16,6 +16,8 @@ workflows:
     '.github/workflows/codeql-analysis.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.3'
+    '.github/workflows/disk-test.yml':
+        - 'tediousjs/setup-sqlserver@v4.1.1'
     '.github/workflows/lint-pull-request-title.yml':
         - 'amannn/action-semantic-pull-request@v6.1.2'
     '.github/workflows/nodejs.yml':
