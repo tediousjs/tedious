@@ -23,9 +23,14 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'codecov/codecov-action@v7.1.1'
         - 'tediousjs/setup-sqlserver@v4.1.1'
+    '.github/workflows/release-major.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v7.1.0'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
+    '.github/workflows/update-beta.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/zizmor.yml':
         - 'actions/checkout@v7.0.1'
         - 'zizmorcore/zizmor-action@v0.8.1'
