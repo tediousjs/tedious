@@ -13,7 +13,7 @@ jobs:
       max-parallel: 14
       matrix:
         v: [2016, 2017, 2019, 2022, 2025]
-        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
     # Runners with 4 KB sectors always work, so only spend time on the others.
     - id: disk
@@ -27,7 +27,7 @@ jobs:
       with:
         sqlserver-version: ${{ matrix.v }}
         install-updates: true
-        install-arguments: /INSTALLSQLDATADIR="D:\SQLServer"
+        install-arguments: /INSTANCEDIR="D:\SQLServer"
     - if: steps.disk.outputs.size != '4096'
       shell: powershell
       run: |
