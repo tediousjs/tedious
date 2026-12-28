@@ -1,0 +1,62 @@
+name: Update beta
+
+# Merges `master` into `beta` once a day, so that `beta` has the latest fixes
+# and is ready to be released. See `RELEASING.md`.
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  # Shared with `release-major.yml`, which also moves branches.
+  group: release-branches
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  update:
+    name: Merge master into beta
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment: release
+
+    permissions:
+      actions: read # to check the test results of `master`
+      contents: read
+
+    steps:
+    # Pushes with the deploy key, as pushes with `GITHUB_TOKEN` do not start
+    # the test run that `beta` needs before it can be released.
+    - uses: actions/checkout@v7.0.1 # zizmor: ignore[artipacked]
+      with:
+        fetch-depth: 0
+        ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+    - name: Merge
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if git merge-base --is-ancestor origin/master origin/beta; then
+          echo "::notice::beta already has everything from master."
+          exit 0
+        fi
+
+        # Once this has passed, the commits are also released from `master`.
+        # Merging them earlier would release them from `beta` a second time.
+        if ! .github/scripts/ci-passed.sh master "$(git rev-parse origin/master)"; then
+          echo "::warning::Not updating beta, as the tests on master have not passed yet."
+          exit 0
+        fi
+
+        git config user.name 'github-actions[bot]'
+        git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+        git switch beta
+
+        if ! git merge --no-edit -m "Merge branch 'master' into beta" origin/master; then
+          echo "::error::master and beta have conflicting changes. Merge master into beta by hand, see RELEASING.md."
+          exit 1
+        fi
+
+        git push origin beta
