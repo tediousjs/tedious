@@ -144,6 +144,9 @@ jobs:
       with:
         sqlserver-version: ${{ matrix.mssql-version }}
         install-updates: true
+        # Install to the `D:` drive. The `C:` drive has 8 KB sectors on some
+        # runners, but SQL Server only starts from drives with up to 4 KB.
+        install-arguments: /INSTANCEDIR="D:\SQLServer"
 
     - uses: actions/checkout@v7.0.1
       with:
