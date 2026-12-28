@@ -1,0 +1,26 @@
+name: Disk probe (temporary)
+on:
+  push:
+    branches: [ "claude/sqlserver-windows-disk" ]
+permissions: {}
+jobs:
+  probe:
+    name: Probe ${{ matrix.n }}
+    runs-on: windows-2022
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+    - shell: powershell
+      run: |
+        Get-Disk | Format-Table Number, FriendlyName, BusType, LogicalSectorSize, PhysicalSectorSize, Size, IsBoot | Out-String -Width 200
+        Get-Volume | Format-Table DriveLetter, FileSystemLabel, Size, SizeRemaining | Out-String -Width 200
+        foreach ($d in 'C:', 'D:') { if (Test-Path $d) { "== $d"; fsutil fsinfo sectorinfo $d } }
+        $vhd = "$env:RUNNER_TEMP\sql.vhdx"
+        @("create vdisk file=`"$vhd`" maximum=10240 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=S') | Set-Content dp.txt -Encoding ascii
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        diskpart /s dp.txt
+        "diskpart exit $LASTEXITCODE after $($sw.Elapsed)"
+        "== S:"; fsutil fsinfo sectorinfo S:
