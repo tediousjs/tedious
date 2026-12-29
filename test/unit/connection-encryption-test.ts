@@ -353,6 +353,50 @@ describe('Connection encryption negotiation', function() {
     });
   }
 
+  it('fails cleanly when the client requires TLS 1.3 and the server supports only TLS 1.2 in strict mode', async function() {
+    const { connection, socket, result } = await connect({
+      encrypt: 'strict',
+      cryptoCredentialsDetails: { ca: [certificate], minVersion: 'TLSv1.3' }
+    });
+    const secureSocket = new TLSSocket(socket, {
+      isServer: true, key, cert: certificate, ALPNProtocols: ['tds/8.0'], maxVersion: 'TLSv1.2'
+    });
+    secureSocket.on('error', () => {});
+    const received: Buffer[] = [];
+    secureSocket.on('data', (chunk: Buffer) => { received.push(chunk); });
+    const closed = once(socket, 'close');
+
+    const [error] = await Promise.all([result, closed]);
+    assert.instanceOf(error, ConnectionError);
+    assert.strictEqual((error as ConnectionError).code, 'ESOCKET');
+    assert.match(error!.message, /protocol version|unsupported protocol/i);
+    assert.isTrue(connection.closed);
+    assert.lengthOf(Buffer.concat(received), 0, 'no PRELOGIN or LOGIN7 after a failed TLS handshake');
+    assert.lengthOf(sockets, 1, 'must not retry the connection');
+  });
+
+  it('fails cleanly when the client supports only TLS 1.2 and the server requires TLS 1.3 in strict mode', async function() {
+    const { connection, socket, result } = await connect({
+      encrypt: 'strict',
+      cryptoCredentialsDetails: { ca: [certificate], maxVersion: 'TLSv1.2' }
+    });
+    const secureSocket = new TLSSocket(socket, {
+      isServer: true, key, cert: certificate, ALPNProtocols: ['tds/8.0'], minVersion: 'TLSv1.3'
+    });
+    secureSocket.on('error', () => {});
+    const received: Buffer[] = [];
+    secureSocket.on('data', (chunk: Buffer) => { received.push(chunk); });
+    const closed = once(socket, 'close');
+
+    const [error] = await Promise.all([result, closed]);
+    assert.instanceOf(error, ConnectionError);
+    assert.strictEqual((error as ConnectionError).code, 'ESOCKET');
+    assert.match(error!.message, /protocol version|unsupported protocol/i);
+    assert.isTrue(connection.closed);
+    assert.lengthOf(Buffer.concat(received), 0, 'no PRELOGIN or LOGIN7 after a failed TLS handshake');
+    assert.lengthOf(sockets, 1, 'must not retry the connection');
+  });
+
   for (const reconnect of ['routing', 'retry']) {
     it(`rejects a downgrade on ${reconnect}`, async function() {
       const { connection, socket, result } = await connect({
