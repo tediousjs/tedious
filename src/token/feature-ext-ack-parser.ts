@@ -18,13 +18,14 @@ function featureExtAckParser(buf: Buffer, offset: number, _options: ParserOption
   let fedAuth: Buffer | undefined;
   let utf8Support: boolean | undefined;
   let vectorSupport: Buffer | undefined;
+  let columnEncryptionVersion: number | undefined;
 
   while (true) {
     let featureId;
     ({ value: featureId, offset } = readUInt8(buf, offset));
 
     if (featureId === FEATURE_ID.TERMINATOR) {
-      return new Result(new FeatureExtAckToken(fedAuth, utf8Support, vectorSupport), offset);
+      return new Result(new FeatureExtAckToken(fedAuth, utf8Support, vectorSupport, columnEncryptionVersion), offset);
     }
 
     let featureAckDataLen;
@@ -49,6 +50,11 @@ function featureExtAckParser(buf: Buffer, offset: number, _options: ParserOption
         // server. Whether it is one the client requested is decided by the
         // Login7TokenHandler.
         vectorSupport = featureData;
+        break;
+      case FEATURE_ID.COLUMNENCRYPTION:
+        // The version is followed by the enclave type if the server is
+        // configured with a secure enclave, which is not made use of.
+        columnEncryptionVersion = featureData[0] ?? 0;
         break;
     }
   }
