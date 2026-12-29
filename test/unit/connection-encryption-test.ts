@@ -353,6 +353,59 @@ describe('Connection encryption negotiation', function() {
     });
   }
 
+  it('emits `secure` and logs negotiated TLS details in strict mode', async function() {
+    const { connection, socket, result } = await connect({
+      encrypt: 'strict',
+      cryptoCredentialsDetails: { ca: [certificate] }
+    });
+    const secureEvents: TLSSocket[] = [];
+    connection.on('secure', (cleartext) => { secureEvents.push(cleartext); });
+    const debugMessages: string[] = [];
+    connection.on('debug', (message) => { debugMessages.push(message); });
+
+    const secureSocket = new TLSSocket(socket, {
+      isServer: true, key, cert: certificate, ALPNProtocols: ['tds/8.0']
+    });
+    sockets.push(secureSocket);
+    const io = new MessageIO(secureSocket, 4096, new Debug());
+    await readPrelogin(io, 0x02);
+    assert.lengthOf(secureEvents, 1, '`secure` is emitted before PRELOGIN');
+    io.sendMessage(TYPE.RESPONSE, preloginResponse(2));
+    await finishLogin(io);
+    assert.isUndefined(await result);
+
+    assert.lengthOf(secureEvents, 1);
+    assert.strictEqual(secureEvents[0], connection.socket);
+    assert.isTrue(secureEvents[0].authorized);
+    const negotiated = debugMessages.filter((message) => message.startsWith('TLS negotiated'));
+    assert.lengthOf(negotiated, 1);
+    assert.match(negotiated[0], /^TLS negotiated \(protocol: TLSv1\.[23], cipher: \S+, ALPN: tds\/8\.0\)$/);
+  });
+
+  it('emits `secure` and logs negotiated TLS details with encrypt=true', async function() {
+    const { connection, socket, result } = await connect({
+      encrypt: true,
+      cryptoCredentialsDetails: { ca: [certificate] }
+    });
+    const secureEvents: TLSSocket[] = [];
+    connection.on('secure', (cleartext) => { secureEvents.push(cleartext); });
+    const debugMessages: string[] = [];
+    connection.on('debug', (message) => { debugMessages.push(message); });
+
+    const io = new MessageIO(socket, 4096, new Debug());
+    await readPrelogin(io);
+    io.sendMessage(TYPE.RESPONSE, preloginResponse(1));
+    const encryptedIo = await startServerTls(socket, io);
+    await finishLogin(encryptedIo);
+    assert.isUndefined(await result);
+
+    assert.lengthOf(secureEvents, 1);
+    assert.strictEqual(secureEvents[0], connection.messageIo.securePair!.cleartext);
+    const negotiated = debugMessages.filter((message) => message.startsWith('TLS negotiated'));
+    assert.lengthOf(negotiated, 1);
+    assert.match(negotiated[0], /^TLS negotiated \(protocol: TLSv1\.2, cipher: \S+, ALPN: none\)$/);
+  });
+
   for (const reconnect of ['routing', 'retry']) {
     it(`rejects a downgrade on ${reconnect}`, async function() {
       const { connection, socket, result } = await connect({
