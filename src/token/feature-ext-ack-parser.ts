@@ -11,6 +11,7 @@ const FEATURE_ID = {
   AZURESQLSUPPORT: 0x08,
   UTF8_SUPPORT: 0x0A,
   VECTOR_SUPPORT: 0x0E,
+  USERAGENT: 0x10,
   TERMINATOR: 0xFF
 };
 
@@ -18,13 +19,14 @@ function featureExtAckParser(buf: Buffer, offset: number, _options: ParserOption
   let fedAuth: Buffer | undefined;
   let utf8Support: boolean | undefined;
   let vectorSupport: Buffer | undefined;
+  let userAgent: Buffer | undefined;
 
   while (true) {
     let featureId;
     ({ value: featureId, offset } = readUInt8(buf, offset));
 
     if (featureId === FEATURE_ID.TERMINATOR) {
-      return new Result(new FeatureExtAckToken(fedAuth, utf8Support, vectorSupport), offset);
+      return new Result(new FeatureExtAckToken(fedAuth, utf8Support, vectorSupport, userAgent), offset);
     }
 
     let featureAckDataLen;
@@ -49,6 +51,9 @@ function featureExtAckParser(buf: Buffer, offset: number, _options: ParserOption
         // server. Whether it is one the client requested is decided by the
         // Login7TokenHandler.
         vectorSupport = featureData;
+        break;
+      case FEATURE_ID.USERAGENT:
+        userAgent = featureData;
         break;
     }
   }
