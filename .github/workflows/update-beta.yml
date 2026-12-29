@@ -25,6 +25,7 @@ jobs:
     permissions:
       actions: read # to check the test results of `master`
       contents: read
+      issues: write # to report conflicts
 
     steps:
     # Pushes with the deploy key, as pushes with `GITHUB_TOKEN` do not start
@@ -40,6 +41,7 @@ jobs:
       run: |
         if git merge-base --is-ancestor origin/master origin/beta; then
           echo "::notice::beta already has everything from master."
+          .github/scripts/beta-conflict-issue.sh close
           exit 0
         fi
 
@@ -55,8 +57,17 @@ jobs:
         git switch beta
 
         if ! git merge --no-edit -m "Merge branch 'master' into beta" origin/master; then
+          mapfile -t files < <(git -c core.quotePath=false diff --name-only --diff-filter=U)
+          git merge --abort
+          git switch master
+
+          if (( ${#files[@]} > 0 )); then
+            .github/scripts/beta-conflict-issue.sh open "${files[@]}"
+          fi
+
           echo "::error::master and beta have conflicting changes. Merge master into beta by hand, see RELEASING.md."
           exit 1
         fi
 
         git push origin beta
+        .github/scripts/beta-conflict-issue.sh close
