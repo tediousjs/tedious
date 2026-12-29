@@ -1,6 +1,6 @@
 import { type DataType } from '../data-type';
 import DateTimeN from './datetimen';
-import { epochDay } from './temporal';
+import { epochDay, writeLegacyTemporal } from './temporal';
 
 const EPOCH_DATE = epochDay(1900, 1, 1);
 const TYPE_INFO = Buffer.from([DateTimeN.id, 0x08]);
@@ -19,6 +19,11 @@ const DateTime: DataType = {
   },
 
   writeValue(buffer, parameter, options) {
+    if (options.useTemporal) {
+      writeLegacyTemporal(buffer, parameter, 'DateTime');
+      return;
+    }
+
     const value = parameter.value as Date | null;
     if (value == null) {
       buffer.writeUInt8(0x00);

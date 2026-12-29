@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { timeLength, writeTimeOfDay, type TemporalValue } from './temporal';
+import { timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
 
 const Time: DataType = {
   id: 0x29,
@@ -26,6 +26,11 @@ const Time: DataType = {
   },
 
   writeValue(buffer, parameter, options) {
+    if (options.useTemporal) {
+      writeTemporal(buffer, parameter, 'Time');
+      return;
+    }
+
     const value = parameter.value as TemporalValue | null;
     if (value == null) {
       buffer.writeUInt8(0x00);

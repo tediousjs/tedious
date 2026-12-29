@@ -1,5 +1,6 @@
 import { type DataType } from '../data-type';
 import DateTimeN from './datetimen';
+import { writeLegacyTemporal } from './temporal';
 
 const EPOCH_DATE = new Date(1900, 0, 1);
 const UTC_EPOCH_DATE = new Date(Date.UTC(1900, 0, 1));
@@ -20,6 +21,11 @@ const SmallDateTime: DataType = {
   },
 
   writeValue(buffer, parameter, options) {
+    if (options.useTemporal) {
+      writeLegacyTemporal(buffer, parameter, 'SmallDateTime');
+      return;
+    }
+
     const value = parameter.value as Date | null;
     if (value == null) {
       buffer.writeUInt8(0x00);

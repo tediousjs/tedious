@@ -66,6 +66,16 @@ export type BaseMetadata = {
 
 export type Metadata = {
   cryptoMetadata?: CryptoMetadata;
+  /**
+   * Per-value subtype information for non-null temporal sql_variant results
+   * when `useTemporal` is enabled.
+   * Absent from shared column metadata and other values.
+   * Scale is defined only for time, datetime2 and datetimeoffset.
+   */
+  variantMetadata?: {
+    type: DataType;
+    scale: number | undefined;
+  };
 } & BaseMetadata;
 
 function readCollation(buf: Buffer, offset: number): Result<Collation> {
@@ -175,6 +185,10 @@ function readMetadata(buf: Buffer, offset: number, options: ParserOptions): Resu
     case 'DateTimeN': {
       let dataLength;
       ({ offset, value: dataLength } = readUInt8(buf, offset));
+
+      if (options.useTemporal && type.name === 'DateTimeN' && dataLength !== 4 && dataLength !== 8) {
+        throw new RangeError('Invalid DateTimeN metadata length.');
+      }
 
       return new Result({
         userType: userType,
