@@ -174,6 +174,12 @@ class MessageIO extends EventEmitter {
         }).catch(onError);
       };
 
+      // The TLS socket runs on the `DuplexPair`, so it isn't closed along with
+      // the network socket. Bun never garbage collects it unless it is destroyed.
+      this.socket.once('close', () => {
+        securePair.cleartext.destroy();
+      });
+
       securePair.cleartext.once('error', onError);
       securePair.cleartext.once('secureConnect', onSecureConnect);
       securePair.encrypted.once('readable', onReadable);

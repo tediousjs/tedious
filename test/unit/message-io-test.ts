@@ -655,6 +655,39 @@ describe('MessageIO', function() {
       });
     });
 
+    it('destroys the TLS socket when the connection is closed', async function() {
+      const io = new MessageIO(clientConnection, packetSize, debug);
+
+      await Promise.all([
+        io.startTls({}, 'localhost', true),
+        forwardTlsHandshake(new MessageIO(serverConnection, packetSize, debug), 2)
+      ]);
+
+      const { cleartext } = io.securePair!;
+      assert.isFalse(cleartext.destroyed);
+
+      clientConnection.destroy();
+      await once(clientConnection, 'close');
+
+      assert.isTrue(cleartext.destroyed);
+    });
+
+    it('destroys the TLS socket when the connection is closed during TLS negotiation', async function() {
+      const io = new MessageIO(clientConnection, packetSize, debug);
+
+      // The server never answers, so this doesn't settle.
+      io.startTls({}, 'localhost', true).catch(() => {});
+      await new MessageIO(serverConnection, packetSize, debug).readMessage();
+
+      const { cleartext } = io.securePair!;
+      assert.isFalse(cleartext.destroyed);
+
+      clientConnection.destroy();
+      await once(clientConnection, 'close');
+
+      assert.isTrue(cleartext.destroyed);
+    });
+
     it('handles errors happening before TLS negotiation has sent any data', async function() {
       await Promise.all([
         // Client side
