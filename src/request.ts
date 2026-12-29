@@ -174,6 +174,10 @@ class Request extends EventEmitter {
 
   /**
    * The request encountered an error and has not been prepared.
+   * If parameter validation fails before `prepare` sends the request, the
+   * error goes to this event when a listener is registered, or to the
+   * request callback otherwise. If the request is already active, a rejected
+   * attempt goes to the callback without completing the active operation.
    */
   on(event: 'error', listener: (err: Error) => void): this
 
