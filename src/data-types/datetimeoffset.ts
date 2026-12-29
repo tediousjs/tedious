@@ -1,5 +1,5 @@
 import { type DataType } from '../data-type';
-import { daysSinceYearOne, timeLength, writeTimeOfDay, type TemporalValue } from './temporal';
+import { daysSinceYearOne, timeLength, writeTimeOfDay, writeTemporal, type TemporalValue } from './temporal';
 
 const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveScale']> } = {
   id: 0x2B,
@@ -23,7 +23,12 @@ const DateTimeOffset: DataType & { resolveScale: NonNullable<DataType['resolveSc
     buffer.writeUInt8(parameter.scale!);
   },
 
-  writeValue(buffer, parameter) {
+  writeValue(buffer, parameter, options) {
+    if (options.useTemporal) {
+      writeTemporal(buffer, parameter, 'DateTimeOffset');
+      return;
+    }
+
     const value = parameter.value as TemporalValue | null;
     if (value == null) {
       buffer.writeUInt8(0x00);

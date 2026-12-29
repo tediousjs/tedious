@@ -5,7 +5,7 @@ import Parser, { type ParserOptions, type TokenReader } from './stream-parser';
 import { ReturnValueToken } from './token';
 
 import { readMetadata, type Metadata } from '../metadata-parser';
-import { isPLPStream, PLPReader, readValue } from '../value-parser';
+import { isPLPStream, PLPReader, readValue, validateValueMetadata } from '../value-parser';
 import { readBVarChar, readUInt16LE, readUInt8, Result } from './helpers';
 
 interface ReturnValueHeader {
@@ -56,7 +56,9 @@ export class ReturnValueTokenReader implements TokenReader {
       this.header = value;
     }
 
-    const { paramOrdinal, paramName, metadata } = this.header;
+    const { paramOrdinal, paramName } = this.header;
+    let { metadata } = this.header;
+    validateValueMetadata(metadata, parser.options);
 
     let value;
     if (isPLPStream(metadata)) {
@@ -66,6 +68,9 @@ export class ReturnValueTokenReader implements TokenReader {
       const result = readValue(parser.buffer, parser.position, metadata, parser.options);
       parser.position = result.offset;
       value = result.value;
+      if (result.variantMetadata !== undefined) {
+        metadata = { ...metadata, variantMetadata: result.variantMetadata };
+      }
     }
 
     return new ReturnValueToken({ paramOrdinal, paramName, metadata, value });
