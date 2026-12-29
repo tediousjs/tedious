@@ -263,11 +263,26 @@ describe('Connection encryption negotiation', function() {
         await finishLogin(encryptedIo);
         assert.isUndefined(await result);
         assert.isTrue(connection.messageIo.tlsNegotiationComplete);
+        assert.strictEqual(connection.messageIo.securePair!.cleartext.getProtocol(), 'TLSv1.2');
         assert.strictEqual(connection.messageIo.securePair!.cleartext.authorized, !trustServerCertificate);
         assertNoCredentials(Buffer.concat(received));
       });
     }
   }
+
+  it('completes legacy login with explicit TLS 1.2 bounds', async function() {
+    const { connection, socket, result } = await connect({
+      encrypt: true,
+      cryptoCredentialsDetails: { ca: [certificate], minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' }
+    });
+    const io = new MessageIO(socket, 4096, new Debug());
+    await readPrelogin(io);
+    io.sendMessage(TYPE.RESPONSE, preloginResponse(1));
+    const encryptedIo = await startServerTls(socket, io);
+    await finishLogin(encryptedIo);
+    assert.isUndefined(await result);
+    assert.strictEqual(connection.messageIo.securePair!.cleartext.getProtocol(), 'TLSv1.2');
+  });
 
   const certificateFailures: { name: string, options: ConnectionOptions, message: RegExp }[] = [
     { name: 'untrusted certificate', options: {}, message: /self[- ]signed certificate/i },
