@@ -26,8 +26,9 @@ const Money: DataType = {
       return;
     }
 
-    // The value in ten-thousandths, as a high and a low 32-bit half.
-    const scaled = value * 10000;
+    // The value in ten-thousandths, rounded half away from zero, as a high
+    // and a low 32-bit half.
+    const scaled = Math.sign(value) * Math.round(Math.abs(value * 10000));
     buffer.writeUInt8(0x08);
     buffer.writeInt32LE(Math.floor(scaled * SHIFT_RIGHT_32));
     buffer.writeInt32LE(scaled & -1);

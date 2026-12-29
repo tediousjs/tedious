@@ -24,7 +24,8 @@ const SmallMoney: DataType = {
     }
 
     buffer.writeUInt8(0x04);
-    buffer.writeInt32LE(value * 10000);
+    // The value in ten-thousandths, rounded half away from zero.
+    buffer.writeInt32LE(Math.sign(value) * Math.round(Math.abs(value * 10000)));
   },
 
   validate: function(value): null | number {
