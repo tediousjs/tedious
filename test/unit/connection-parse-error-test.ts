@@ -27,14 +27,14 @@ function buildLoginAckToken(): Buffer {
 }
 
 /**
- * Builds a final `DONE` token.
+ * Builds a `DONE` token, by default a final one.
  */
-function buildDoneToken(): Buffer {
+function buildDoneToken(status = 0x0000): Buffer {
   const buffer = Buffer.alloc(13);
 
   let offset = 0;
   offset = buffer.writeUInt8(0xFD, offset); // DONE
-  offset = buffer.writeUInt16LE(0x0000, offset); // status = DONE_FINAL
+  offset = buffer.writeUInt16LE(status, offset); // status, 0x0000 = DONE_FINAL, 0x0020 = DONE_ATTN
   offset = buffer.writeUInt16LE(0x0000, offset); // curCmd
   buffer.writeBigUInt64LE(0n, offset); // rowCount
 
@@ -402,6 +402,107 @@ describe('A token parse failure in a response', function() {
       requestReceived.then(() => {
         request.cancel();
       });
+    });
+  });
+
+  it('fails a timed out request when its response is malformed', function(done) {
+    serveUntilRequest(server, async (exchange) => {
+      // No response before the request times out and the attention message arrives.
+      const { value: message } = await exchange.messageIterator.next();
+      assert.strictEqual(message.type, 0x06);
+
+      await drainMessage(message);
+
+      respondWithInvalidToken(exchange);
+    }, done);
+
+    const connection = createConnection({ requestTimeout: 50 });
+
+    const connectionErrors: Error[] = [];
+    connection.on('error', (err) => {
+      connectionErrors.push(err);
+    });
+
+    connection.connect((err) => {
+      assert.isUndefined(err);
+
+      const request = new Request('select 1', (err) => {
+        assert.instanceOf(err, Error);
+        assert.match((err as Error).message, /Unknown type/);
+
+        // The connection error is emitted after the request callback.
+        setImmediate(() => {
+          assert.lengthOf(connectionErrors, 1);
+          assert.match(connectionErrors[0].message, /Unknown type/);
+          assert.isTrue(connection.closed);
+          done();
+        });
+      });
+
+      connection.execSqlBatch(request);
+    });
+  });
+
+  it('ignores the attention acknowledgement when the rest of a canceled response is malformed', function(done) {
+    serveUntilRequest(server, async ({ messageIterator, outgoingMessageStream }) => {
+      // More data than fits in one packet, so the client gets the first part
+      // of the response before the request is canceled.
+      const responseMessage = new Message({ type: 0x04 });
+      outgoingMessageStream.write(responseMessage);
+      responseMessage.write(Buffer.concat(new Array(200).fill(buildInfoToken())));
+
+      // ATTENTION
+      const { value: message } = await messageIterator.next();
+      assert.strictEqual(message.type, 0x06);
+
+      await drainMessage(message);
+
+      // The malformed rest of the response, then a valid acknowledgement.
+      responseMessage.end(Buffer.from([0x00]));
+
+      const ackMessage = new Message({ type: 0x04 });
+      ackMessage.end(buildDoneToken(0x0020));
+      outgoingMessageStream.write(ackMessage);
+    }, done);
+
+    server.on('connection', (socket) => {
+      socket.on('error', () => {
+        // The client can close the connection before it has read everything,
+        // which resets the server's side of it.
+      });
+    });
+
+    const connection = createConnection();
+
+    const connectionErrors: Error[] = [];
+    connection.on('error', (err) => {
+      connectionErrors.push(err);
+    });
+
+    connection.connect((err) => {
+      assert.isUndefined(err);
+
+      let callbackCount = 0;
+      const request = new Request('select 1', (err) => {
+        callbackCount += 1;
+        assert.instanceOf(err, Error);
+        assert.match((err as Error).message, /Unknown type/);
+
+        // Give the buffered acknowledgement time to be processed.
+        setTimeout(() => {
+          assert.strictEqual(callbackCount, 1);
+          assert.lengthOf(connectionErrors, 1);
+          assert.match(connectionErrors[0].message, /Unknown type/);
+          assert.isTrue(connection.closed);
+          done();
+        }, 100);
+      });
+
+      connection.once('infoMessage', () => {
+        request.cancel();
+      });
+
+      connection.execSqlBatch(request);
     });
   });
 });

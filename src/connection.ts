@@ -4251,6 +4251,15 @@ Connection.prototype.STATE = {
 
         const tokenStreamParser = this.createTokenStreamParser(message, new RequestTokenHandler(this, this.request!));
 
+        const onResume = () => {
+          tokenStreamParser.resume();
+        };
+        const onPause = () => {
+          tokenStreamParser.pause();
+
+          this.request?.once('resume', onResume);
+        };
+
         // A token parse failure leaves the connection at an undefined
         // position in the TDS stream, so it cannot be recovered at the
         // request level — treat it like a socket error. Without a listener
@@ -4284,15 +4293,6 @@ Connection.prototype.STATE = {
         if (this.requestController?.signal.aborted && this.attentionSent) {
           return this.transitionTo(this.STATE.SENT_ATTENTION);
         }
-
-        const onResume = () => {
-          tokenStreamParser.resume();
-        };
-        const onPause = () => {
-          tokenStreamParser.pause();
-
-          this.request?.once('resume', onResume);
-        };
 
         this.request?.on('pause', onPause);
 
@@ -4405,6 +4405,15 @@ Connection.prototype.STATE = {
           this._onSocketError(err);
           return;
         }
+
+        // The rest of the response to the canceled request is still being
+        // parsed while we wait for the acknowledgement. If that fails, the
+        // request has already failed and the connection is closed, so there
+        // is nothing left to acknowledge.
+        if (this.state !== this.STATE.SENT_ATTENTION) {
+          return;
+        }
+
         // 3.2.5.7 Sent Attention State
         // Discard any data contained in the response, until we receive the attention response
         if (handler.attentionReceived) {
