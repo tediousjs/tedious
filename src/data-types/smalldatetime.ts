@@ -1,8 +1,8 @@
 import { type DataType } from '../data-type';
 import DateTimeN from './datetimen';
+import { epochDay } from './temporal';
 
-const EPOCH_DATE = new Date(1900, 0, 1);
-const UTC_EPOCH_DATE = new Date(Date.UTC(1900, 0, 1));
+const EPOCH_DATE = epochDay(1900, 1, 1);
 
 const TYPE_INFO = Buffer.from([DateTimeN.id, 0x04]);
 
@@ -28,11 +28,10 @@ const SmallDateTime: DataType = {
 
     let days: number, minutes: number;
     if (options.useUTC) {
-      days = Math.floor((value.getTime() - UTC_EPOCH_DATE.getTime()) / (1000 * 60 * 60 * 24));
+      days = epochDay(value.getUTCFullYear(), value.getUTCMonth() + 1, value.getUTCDate()) - EPOCH_DATE;
       minutes = (value.getUTCHours() * 60) + value.getUTCMinutes();
     } else {
-      const dstDiff = -(value.getTimezoneOffset() - EPOCH_DATE.getTimezoneOffset()) * 60 * 1000;
-      days = Math.floor((value.getTime() - EPOCH_DATE.getTime() + dstDiff) / (1000 * 60 * 60 * 24));
+      days = epochDay(value.getFullYear(), value.getMonth() + 1, value.getDate()) - EPOCH_DATE;
       minutes = (value.getHours() * 60) + value.getMinutes();
     }
 
