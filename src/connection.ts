@@ -175,6 +175,13 @@ const DEFAULT_CONNECT_RETRY_INTERVAL = 500;
  */
 const DEFAULT_PACKET_SIZE = 4 * 1024;
 /**
+ * The largest packet size that may be used before the server confirms the
+ * negotiated packet size with an `ENVCHANGE` token (MS-TDS 2.2.3.1.3).
+ *
+ * @private
+ */
+const MAX_PACKET_SIZE_BEFORE_NEGOTIATION = 4 * 1024;
+/**
  * @private
  */
 const DEFAULT_TEXTSIZE = 2147483647;
@@ -2214,7 +2221,7 @@ class Connection extends EventEmitter {
 
           socket.setKeepAlive(true, KEEP_ALIVE_INITIAL_DELAY);
 
-          this.messageIo = new MessageIO(socket, this.config.options.packetSize, this.debug);
+          this.messageIo = new MessageIO(socket, Math.min(this.config.options.packetSize, MAX_PACKET_SIZE_BEFORE_NEGOTIATION), this.debug);
           this.messageIo.on('secure', (cleartext) => { this.emit('secure', cleartext); });
 
           this.socket = socket;
@@ -2373,10 +2380,10 @@ class Connection extends EventEmitter {
           // (e.g. plain SQL auth with short credentials) are unaffected either way,
           // which is why this bug reads as "FedAuth-specific" until you look closer.
           //
-          // `setMaxSendFragment` silently no-ops for values outside 512-16384, so a
-          // `packetSize` above that (e.g. 32767, commonly used for bulk load) has to be
-          // clamped or it would leave the cap unset and reintroduce the bug it fixes.
-          encryptsocket.setMaxSendFragment(Math.min(this.config.options.packetSize, MessageIO.MAX_TLS_SEND_FRAGMENT_SIZE));
+          // Until the server confirms the negotiated packet size, TDS packets are at
+          // most 4096 bytes, so the cap matches that. `MessageIO#packetSize` raises it
+          // once the server's packet size `ENVCHANGE` arrives.
+          encryptsocket.setMaxSendFragment(Math.min(this.config.options.packetSize, MAX_PACKET_SIZE_BEFORE_NEGOTIATION));
           resolve(encryptsocket);
         };
 
