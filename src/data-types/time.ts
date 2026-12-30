@@ -33,7 +33,7 @@ const Time: DataType = {
     }
 
     buffer.writeUInt8(timeLength(parameter.scale));
-    writeTimeOfDay(buffer, value, parameter.scale!, options.useUTC);
+    writeTimeOfDay(buffer, value, parameter.scale!, options.useUTC, true);
   },
 
   validate: function(value): null | number | Date {

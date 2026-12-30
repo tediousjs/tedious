@@ -33,8 +33,8 @@ const DateTime2: DataType & { resolveScale: NonNullable<DataType['resolveScale']
     }
 
     buffer.writeUInt8(timeLength(parameter.scale) + 3);
-    writeTimeOfDay(buffer, value, parameter.scale!, options.useUTC);
-    buffer.writeUInt24LE(daysSinceYearOne(value, options.useUTC));
+    const dayOffset = writeTimeOfDay(buffer, value, parameter.scale!, options.useUTC);
+    buffer.writeUInt24LE(daysSinceYearOne(value, options.useUTC) + dayOffset);
   },
 
   validate: function(value: any, collation, options): null | number {

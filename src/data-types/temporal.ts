@@ -64,8 +64,15 @@ export function timeLength(scale: number | undefined): number {
 /**
  * Writes the time of day of `value` as the number of 10^-scale second
  * intervals since midnight, in `timeLength(scale)` bytes.
+ *
+ * Rounding can push a value just before midnight up to exactly 24:00:00,
+ * which is not a valid time of day. When `clampToDay` is set (for `time`,
+ * which has no date to carry into) the result is clamped to the last
+ * interval of the day, matching how SQL Server casts such a value.
+ * Otherwise 00:00:00 is written and the caller must add the returned
+ * number of days to the date part.
  */
-export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalValue, scale: number, useUTC: boolean): void {
+export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalValue, scale: number, useUTC: boolean, clampToDay = false): number {
   let timestamp = useUTC ?
     ((value.getUTCHours() * 60 + value.getUTCMinutes()) * 60 + value.getUTCSeconds()) * 1000 + value.getUTCMilliseconds() :
     ((value.getHours() * 60 + value.getMinutes()) * 60 + value.getSeconds()) * 1000 + value.getMilliseconds();
@@ -73,6 +80,17 @@ export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalVa
   timestamp = timestamp * Math.pow(10, scale - 3);
   timestamp += (value.nanosecondDelta != null ? value.nanosecondDelta : 0) * Math.pow(10, scale);
   timestamp = Math.round(timestamp);
+
+  const intervalsPerDay = 86_400 * Math.pow(10, scale);
+  let dayOffset = 0;
+  if (timestamp >= intervalsPerDay) {
+    if (clampToDay) {
+      timestamp = intervalsPerDay - 1;
+    } else {
+      dayOffset = Math.floor(timestamp / intervalsPerDay);
+      timestamp -= dayOffset * intervalsPerDay;
+    }
+  }
 
   switch (scale) {
     case 0:
@@ -89,4 +107,6 @@ export function writeTimeOfDay(buffer: WritableTrackingBuffer, value: TemporalVa
     case 7:
       buffer.writeUInt40LE(timestamp);
   }
+
+  return dayOffset;
 }
