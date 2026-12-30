@@ -374,6 +374,48 @@ describe('Row Token Parser', function() {
     assert.isTrue((await parser.next()).done);
   });
 
+  it('should parse varchar sql_variant with code page', async function() {
+    const colMetadata: ColumnMetadata[] = [
+      {
+        colName: 'col0',
+        userType: 0,
+        flags: 0,
+        precision: undefined,
+        scale: undefined,
+        dataLength: undefined,
+        schema: undefined,
+        udtInfo: undefined,
+        type: dataTypeByName.Variant,
+        collation: undefined
+      }
+    ];
+    const value = 'für';
+    const data = Buffer.from([0x66, 0xFC, 0x72]);
+
+    const buffer = new WritableTrackingBuffer();
+    buffer.writeUInt8(0xd1);
+    // length: base type, prop bytes count, 7 prop bytes, data
+    buffer.writeUInt32LE(2 + 7 + data.length);
+    // VARIANT_BASETYPE: BIGVARCHARTYPE
+    buffer.writeUInt8(0xA7);
+    // VARIANT_PROPBYTES
+    buffer.writeUInt8(7);
+    // VARIANT_PROPERTIES: 5-byte collation (SQL_Latin1_General_CP1_CI_AS), then 2-byte max length
+    buffer.writeBuffer(Buffer.from([0x09, 0x04, 0xD0, 0x00, 0x34]));
+    buffer.writeUInt16LE(30);
+    buffer.writeBuffer(data);
+
+    const parser = Parser.parseTokens([buffer.data], options, colMetadata);
+    const result = await parser.next();
+    assert.isFalse(result.done);
+    const token = result.value;
+
+    assert.instanceOf(token, RowToken);
+    assert.strictEqual(token.columns.length, 1);
+    assert.strictEqual(token.columns[0].value, value);
+    assert.isTrue((await parser.next()).done);
+  });
+
   it('should parse nvarchar', async function() {
     const colMetadata: ColumnMetadata[] = [{
       colName: 'col0',
