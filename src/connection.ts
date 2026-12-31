@@ -4332,6 +4332,12 @@ Connection.prototype.STATE = {
           this.request?.removeListener('pause', onPause);
           this.request?.removeListener('resume', onResume);
 
+          // The connection failed or was closed while the request was paused,
+          // and the request has already completed with that error.
+          if (this.state !== this.STATE.SENT_CLIENT_REQUEST) {
+            return;
+          }
+
           // If the request was canceled before its request message was
           // fully sent, this response belongs to the ignored message and
           // a cancel timer is running - the response's arrival is what

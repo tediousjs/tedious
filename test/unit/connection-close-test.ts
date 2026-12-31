@@ -323,3 +323,123 @@ describe('Closing a connection with an active request', function() {
     });
   });
 });
+
+describe('Closing a connection while a request is paused', function() {
+  let server: net.Server;
+  let _connections: net.Socket[];
+
+  // One `int` column named `v`, followed by three rows and a final `DONE`.
+  const response = Buffer.concat([
+    Buffer.from([0x81, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x38, 0x01, 0x76, 0x00]),
+    ...[1, 2, 3].map((value) => Buffer.from([0xD1, value, 0x00, 0x00, 0x00])),
+    Buffer.from([0xFD]), Buffer.alloc(12)
+  ]);
+
+  beforeEach(function(done) {
+    _connections = [];
+
+    // A server that responds to the full login sequence, and with the
+    // complete response above to the first request made afterwards.
+    server = net.createServer(async (connection) => {
+      _connections.push(connection);
+
+      const debug = new Debug();
+      const incomingMessageStream = new IncomingMessageStream(debug);
+      const outgoingMessageStream = new OutgoingMessageStream(debug, { packetSize: 4 * 1024 });
+
+      connection.on('error', () => {
+        // The client can reset the connection when it closes it.
+      });
+      connection.pipe(incomingMessageStream);
+      outgoingMessageStream.pipe(connection);
+
+      const responses = [
+        { type: 0x12, data: new PreloginPayload({ encrypt: false, version: { major: 1, minor: 2, build: 3, subbuild: 0 } }).data },
+        { type: 0x04, data: buildLoginAckToken() },
+        { type: 0x04, data: Buffer.alloc(0) }, // Initial SQL
+        { type: 0x04, data: response }
+      ];
+
+      for await (const message of incomingMessageStream) {
+        const iterator = message[Symbol.asyncIterator]();
+        while (!(await iterator.next()).done) {
+          // Discard the data.
+        }
+
+        const { type, data } = responses.shift()!;
+        const responseMessage = new Message({ type });
+        responseMessage.end(data);
+        outgoingMessageStream.write(responseMessage);
+      }
+    });
+    server.listen(0, '127.0.0.1', done);
+  });
+
+  afterEach(function(done) {
+    _connections.forEach((connection) => {
+      connection.destroy();
+    });
+
+    server.close(done);
+  });
+
+  function testClose(close: (connection: Connection) => void, code: string, done: (err?: Error) => void) {
+    const connection = new Connection({
+      server: (server.address() as net.AddressInfo).address,
+      options: {
+        port: (server.address() as net.AddressInfo).port,
+        encrypt: false
+      }
+    });
+
+    connection.on('error', () => {
+      // A lost connection is also surfaced as a connection error.
+    });
+
+    connection.connect((err) => {
+      assert.isUndefined(err);
+
+      let callCount = 0;
+      const request = new Request('select v from t', (err) => {
+        callCount += 1;
+
+        assert.strictEqual((err as RequestError).code, code);
+
+        // The rest of the response was already received, so resuming the
+        // request makes the parser reach the end of the message.
+        setImmediate(() => {
+          request.resume();
+        });
+
+        // Give the parser time to get there.
+        setTimeout(() => {
+          assert.strictEqual(callCount, 1);
+
+          done();
+        }, 50);
+      });
+
+      request.once('row', () => {
+        request.pause();
+
+        setImmediate(() => {
+          close(connection);
+        });
+      });
+
+      connection.execSqlBatch(request);
+    });
+  }
+
+  it('should complete the request with `ECLOSE` exactly once when `close` is called', function(done) {
+    testClose((connection) => { connection.close(); }, 'ECLOSE', done);
+  });
+
+  it('should complete the request with `ECONNRESET` exactly once when the server closes the connection', function(done) {
+    testClose(() => { _connections[0].end(); }, 'ECONNRESET', done);
+  });
+
+  it('should complete the request with `ECONNRESET` exactly once when the server resets the connection', function(done) {
+    testClose(() => { _connections[0].resetAndDestroy(); }, 'ECONNRESET', done);
+  });
+});
